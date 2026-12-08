@@ -194,6 +194,7 @@ async function openGame(key) {
         g.firstPlayed ? h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed))) : null,
         h('span', {}, 'Last played ', h('b', {}, date(g.lastPlayed))),
         g.completed ? h('span', {}, 'Completed ', h('b', {}, date(g.completed))) : null)),
+    activityFor(g),
     body);
   document.body.append(h('div', { class: 'scrim', onclick: () => closeDrawer() }), drawer);
   document.body.style.overflow = 'hidden';
@@ -207,7 +208,7 @@ async function openGame(key) {
       h('td', { class: 'r' }, v.total ? `${int(v.earned)}/${int(v.total)} (${pct(v.percent)})` : 'None'),
       h('td', { class: 'r' }, date(v.lastPlayed)))))) : null;
 
-  if (!g.merged && !g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box' }, 'This game has no achievement set on Exophase.')); return; }
+  if (!g.merged && !g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box muted' }, 'No achievements on Exophase for this game.')); return; }
   let data;
   try { data = await getJSON(`data/games/${encodeURIComponent(key)}.json`); }
   catch {
@@ -280,6 +281,91 @@ async function openGame(key) {
     list.replaceChildren(...(out.length ? out : [h('div', { class: 'note-box' }, 'Nothing matches.')]));
   }
   redraw();
+}
+
+// ---------- playtime rankings & history for one game ----------
+function rankings(g) {
+  const played = S.summary.games.filter((x) => (x.minutes || 0) > 0).sort((a, b) => b.minutes - a.minutes);
+  const svcGames = played.filter((x) => servicesOf(x).includes(g.service));
+  const rank = played.findIndex((x) => x.key === g.key) + 1;
+  const svcRank = svcGames.findIndex((x) => x.key === g.key) + 1;
+  const total = played.reduce((s, x) => s + x.minutes, 0);
+  return { rank, of: played.length, svcRank, svcOf: svcGames.length, share: total ? (100 * (g.minutes || 0)) / total : 0 };
+}
+
+/** Daily playtime for a game (merged games add their versions up). */
+function playtimeSeries(g, history) {
+  const keys = g.merged ? g.versions.map((v) => v.key) : [g.key];
+  const pts = [];
+  for (const d of history.days || []) {
+    let sum = null;
+    for (const k of keys) {
+      const v = d.games[k];
+      if (v && v[0] != null) sum = (sum || 0) + v[0];
+    }
+    if (sum != null) pts.push({ date: d.date, minutes: sum });
+  }
+  return pts;
+}
+
+function playStats(pts) {
+  if (!pts.length) return null;
+  const last = pts[pts.length - 1];
+  const since = (days) => {
+    const cutoff = new Date(new Date(last.date) - days * 86400000).toISOString().slice(0, 10);
+    const base = [...pts].reverse().find((p) => p.date <= cutoff);
+    const from = base || pts[0];
+    const inWindow = pts.filter((p) => p.date > from.date);
+    let prev = from.minutes, active = 0;
+    for (const p of inWindow) { if (p.minutes > prev) active++; prev = p.minutes; }
+    return { delta: last.minutes - from.minutes, active, partial: !base, from: from.date };
+  };
+  let lastPlay = null;
+  for (let i = pts.length - 1; i > 0; i--) {
+    if (pts[i].minutes > pts[i - 1].minutes) { lastPlay = { date: pts[i].date, delta: pts[i].minutes - pts[i - 1].minutes }; break; }
+  }
+  return { d7: since(7), d30: since(30), lastPlay, start: pts[0].date, days: pts.length };
+}
+
+function activityFor(g) {
+  const wrap = h('section', { class: 'activity' });
+  if (!(g.minutes > 0)) {
+    wrap.append(h('div', { class: 'note-box muted' }, g.minutes == null ? 'No playtime reported for this game.' : 'Not played yet.'));
+    return wrap;
+  }
+  const r = rankings(g);
+  const tile = (value, label) => h('div', { class: 'mini-tile' }, h('div', { class: 'v' }, value), h('div', { class: 'l' }, label));
+  const tiles = h('div', { class: 'mini-tiles' },
+    tile(`#${int(r.rank)}`, `most played of ${int(r.of)} games`),
+    tile(r.share > 0 && r.share < 0.1 ? '<0.1%' : pct(r.share), 'of all your playtime'),
+    tile(`#${int(r.svcRank)}`, `on ${svcName(g.service)} (of ${int(r.svcOf)})`));
+  const chart = h('div', { class: 'chart' });
+  const note = h('p', { class: 'desc' }, 'Loading playtime history…');
+  wrap.append(tiles, h('h3', { class: 'act-h' }, 'Playtime over time'), chart, note);
+
+  lazy.history().then((history) => {
+    if (!wrap.isConnected && !document.querySelector('.drawer')) return;
+    const pts = playtimeSeries(g, history);
+    const st = playStats(pts);
+    if (!st) { note.textContent = 'No history for this game yet.'; return; }
+    const recent = (w, label) => (w.delta > 0
+      ? `+${hours(w.delta)} ${w.partial ? `since tracking began (${date(w.from)})` : label}, played on ${w.active} day${w.active === 1 ? '' : 's'}`
+      : `Not played ${w.partial ? 'since tracking began' : label}`);
+    if (pts.length >= 2) tiles.append(tile(st.d30.delta > 0 ? `+${hours(st.d30.delta)}` : '0.0h', st.d30.partial ? 'since tracking began' : 'in the last 30 days'));
+    if (pts.length < 2) {
+      chart.remove();
+      note.textContent = `Tracking began ${date(st.start)}. The chart fills in as daily syncs come in.`;
+      return;
+    }
+    line(chart, pts.map((p) => ({ x: new Date(p.date), y: Math.round(p.minutes / 6) / 10,
+      tip: `${date(p.date)}\n${hours(p.minutes)} played` })), { height: 150, format: (v) => hours(v * 60), zero: false, area: false });
+    note.replaceChildren(...[
+      h('span', {}, recent(st.d7, 'in the last 7 days')), h('br'),
+      h('span', {}, recent(st.d30, 'in the last 30 days')),
+      ...(st.lastPlay ? [h('br'), h('span', {}, `Most recent play: +${hours(st.lastPlay.delta)}, recorded ${date(st.lastPlay.date)}`)] : []),
+      h('br'), h('span', { class: 'fine' }, 'Based on daily syncs, so a “day” is when the sync noticed the extra time.')]);
+  }).catch(() => { note.textContent = 'Couldn’t load playtime history.'; });
+  return wrap;
 }
 
 function achRow(a, reveal) {
