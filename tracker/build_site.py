@@ -14,9 +14,9 @@ from . import merges as mg
 from .sync import ROOT, read_json, write_json
 
 MARKER = ".exophase-site"
-GAME_FIELDS = ("key", "title", "service", "platforms", "status", "percent", "earned", "total", "exp", "minutes",
+GAME_FIELDS = ("key", "title", "service", "platforms", "status", "percent", "earned", "total", "minutes",
                "firstPlayed", "lastPlayed", "lastUnlock", "completed", "image", "awardsUrl")
-ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity", "tier", "exp", "points", "type",
+ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity", "tier", "points", "type",
               "url", "icon", "earned", "earnedAt")
 
 
@@ -82,7 +82,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     exports = write_exports(out, games_doc, config, achievements_by_key, groups)
 
     # totals: achievement/EXP/playtime numbers stay as Exophase counts them; game counts treat a merge as one game
-    totals = dict(games_doc.get("totals") or {})
+    totals = {k: v for k, v in (games_doc.get("totals") or {}).items() if k != "exp"}
     with_sets = [g for g in games if (g.get("total") or 0) > 0]
     totals.update({
         "games": len(games),
@@ -115,7 +115,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
 
 def _unlock(key: str, a: dict, version: str | None = None) -> dict:
     u = {"key": key, "id": a["id"], "name": a["name"], "at": a["earnedAt"], "rarity": a["rarity"], "tier": a["tier"],
-         "exp": a["exp"], "group": a["group"], "icon": a["icon"]}
+         "group": a["group"], "icon": a["icon"]}
     if version:
         u["version"] = version
     return u
@@ -140,10 +140,10 @@ def write_report(path: Path, report: dict) -> None:
         f.write("\n".join(lines) + "\n")
 
 
-GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "total", "exp", "hours", "minutes",
+GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "total", "hours", "minutes",
             "firstPlayed", "lastPlayed", "lastUnlock", "completed", "gameId", "servicePlayerId", "awardsUrl", "image"]
 ACH_CSV = ["game", "service", "gameId", "order", "name", "description", "group", "hidden", "earned", "earnedAt",
-           "rarity", "tier", "exp", "points", "type", "id", "url", "icon"]
+           "rarity", "tier", "points", "type", "id", "url", "icon"]
 
 
 def bust_cache(out: Path) -> None:
@@ -170,7 +170,7 @@ def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key:
     games = []
     for g in games_doc["games"]:
         source, achs = achievements_by_key.get(g["key"], (None, []))
-        row = dict(g)
+        row = {k: v for k, v in g.items() if k != "exp"}
         row["hours"] = round(g["minutes"] / 60, 1) if g.get("minutes") is not None else None
         row["achievementListSource"] = source
         row["achievements"] = achs
@@ -181,7 +181,7 @@ def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key:
         "source": "exophase.com",
         "profile": {"username": config.get("username"), "playerId": games_doc.get("playerId"),
                     "profileUrl": config.get("profileUrl")},
-        "totals": games_doc.get("totals"),
+        "totals": {k: v for k, v in (games_doc.get("totals") or {}).items() if k != "exp"},
         "merges": [{"title": grp["title"], "key": grp["key"], "versions": [v["key"] for v in grp["versions"]]}
                    for grp in groups or []],
         "games": games,
