@@ -24,8 +24,10 @@ def load(path: Path) -> list:
     return entries
 
 
-def resolve(entries: list, rows: list[dict], merged_keys: set) -> tuple[set, dict]:
-    """-> (keys to leave off the dashboard, what happened to each entry for the build report)."""
+def resolve(entries: list, rows: list[dict], merged_keys: set, threshold: int | None = THRESHOLD) -> tuple[set, dict]:
+    """-> (keys to leave off the dashboard, what happened to each entry for the build report).
+
+    threshold: games with this many minutes or more stay; None leaves them off whatever their playtime."""
     by_app, by_key, by_title = {}, {}, {}
     for r in rows:
         if r.get("appid") is not None:
@@ -43,7 +45,7 @@ def resolve(entries: list, rows: list[dict], merged_keys: set) -> tuple[set, dic
         for r in found:
             if r["key"] in merged_keys:
                 report["merged"].append(r["title"])
-            elif (r.get("minutes") or 0) >= THRESHOLD:
+            elif threshold is not None and (r.get("minutes") or 0) >= threshold:
                 report["played"].append(r["title"])
             else:
                 hide.add(r["key"])

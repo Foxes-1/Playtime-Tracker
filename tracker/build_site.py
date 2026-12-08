@@ -56,6 +56,12 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
                                            rows, set(in_group))
     except hd.HiddenError as e:
         raise SystemExit(str(e))
+    # config.json "excludeFromDashboard": left off whatever the playtime (merged games still keep them)
+    excluded, excluded_report = hd.resolve(config.get("excludeFromDashboard") or [], rows, set(in_group), threshold=None)
+    hidden |= excluded
+    hidden_report["excluded"] = excluded_report["hidden"]
+    hidden_report["merged"] += excluded_report["merged"]
+    hidden_report["unmatched"] += excluded_report["unmatched"]
     rows = [r for r in rows if r["key"] not in hidden]
     suggestions = mg.suggest(rows, set(in_group))
     lists = {r["key"]: (r.get("listSource"), r["_ach"]) for r in rows}
@@ -209,8 +215,10 @@ def write_report(path: Path, report: dict) -> None:
             lines.append(f"- Kept, played 2.5h or more ({len(hid['played'])}): {', '.join(hid['played'])}")
         if hid.get("merged"):
             lines.append(f"- Kept, part of a merged game ({len(hid['merged'])}): {', '.join(hid['merged'])}")
+        if hid.get("excluded"):
+            lines.append(f"- Left off by `excludeFromDashboard` in config.json ({len(hid['excluded'])}): {', '.join(hid['excluded'])}")
         if hid.get("unmatched"):
-            lines.append(f"- In `hidden.json` but not found ({len(hid['unmatched'])}): {', '.join(map(str, hid['unmatched']))}")
+            lines.append(f"- In `hidden.json` or `excludeFromDashboard` but not found ({len(hid['unmatched'])}): {', '.join(map(str, hid['unmatched']))}")
 
     if report["suggestions"]:
         lines += ["", "### Possible merges", "",

@@ -106,6 +106,8 @@ Games listed in `hidden.json` are left off the dashboard and its exports. They'r
 - **Played games stay:** a listed game with 2.5 hours or more of playtime is still shown.
 - **Merged games stay:** a listed game that's part of a group in `merges.json` stays in that merged game.
 
+To leave a game off whatever its playtime, add it to `excludeFromDashboard` in `config.json` instead, in the same formats. Merged games still keep it, and it's still synced and stored.
+
 The summary page of each workflow run lists what was hidden, what was kept and why, and any entries that matched nothing.
 
 ## Layout
