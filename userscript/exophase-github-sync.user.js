@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.4.0
+// @version      1.5.0
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
@@ -515,17 +515,36 @@
       }
       const firstPlayed = {};
       for (const g of ps.game_summary || []) if (g.rtime_first_played_lifetime > 0) firstPlayed[g.appid] = iso(g.rtime_first_played_lifetime);
-      return { year: (payload.response.stats || {}).year, monthly, firstPlayed };
+      // the first day each game was played in each month, and its longest run of consecutive days that year
+      const firstDay = {}, streaks = {};
+      for (const mo of ps.months || []) {
+        const key = new Date(mo.rtime_month * 1000).toISOString().slice(0, 7);
+        for (const a of mo.appid || []) if (a.rtime_first_played > 0) (firstDay[a.appid] ??= {})[key] = iso(a.rtime_first_played).slice(0, 10);
+      }
+      for (const g of ps.games || []) {
+        const st = g.playtime_streak;
+        if (st && st.rtime_start > 0 && st.longest_consecutive_days > 0) streaks[g.appid] = [iso(st.rtime_start).slice(0, 10), st.longest_consecutive_days];
+      }
+      return { year: (payload.response.stats || {}).year, monthly, firstPlayed, firstDay, streaks };
     }
 
     function mergeReplay(existing, years, exclude = new Set(), allowed = null) {
       const doc = existing && existing.monthly ? existing : { version: 1, years: [], monthly: {}, firstPlayed: {}, names: {}, coverage: {} };
       doc.coverage = doc.coverage || {};
+      doc.firstDay = doc.firstDay || {};
+      doc.streaks = doc.streaks || {};
+      const keep = (app) => !exclude.has(Number(app)) && !(allowed && !allowed.has(Number(app)));
       for (const y of years) {
         if (!y || !y.year) continue;
         for (const app of Object.keys(doc.monthly)) {  // replace that year's months
           for (const m of Object.keys(doc.monthly[app])) if (m.startsWith(`${y.year}-`)) delete doc.monthly[app][m];
         }
+        for (const app of Object.keys(doc.firstDay)) {
+          for (const m of Object.keys(doc.firstDay[app])) if (m.startsWith(`${y.year}-`)) delete doc.firstDay[app][m];
+        }
+        for (const app of Object.keys(doc.streaks)) delete doc.streaks[app][y.year];
+        for (const [app, months] of Object.entries(y.firstDay || {})) if (keep(app)) Object.assign(doc.firstDay[app] ??= {}, months);
+        for (const [app, st] of Object.entries(y.streaks || {})) if (keep(app)) (doc.streaks[app] ??= {})[y.year] = st;
         for (const [app, months] of Object.entries(y.monthly)) {
           if (exclude.has(Number(app)) || (allowed && !allowed.has(Number(app)))) continue;
           Object.assign(doc.monthly[app] ??= {}, months);
@@ -538,7 +557,9 @@
         doc.coverage[y.year] = { from: `${y.year}-01-01`, to: `${y.year}-12-14` };
       }
       doc.years.sort();
-      for (const app of Object.keys(doc.monthly)) if (!Object.keys(doc.monthly[app]).length) delete doc.monthly[app];
+      for (const k of ['monthly', 'firstDay', 'streaks']) {
+        for (const app of Object.keys(doc[k])) if (!Object.keys(doc[k][app]).length) delete doc[k][app];
+      }
       return doc;
     }
 
