@@ -201,7 +201,8 @@ async function openGame(key) {
         g.total ? h('span', {}, h('b', {}, `${int(g.earned)}/${int(g.total)}`),
           g.merged ? ` in best version (${pct(g.percent)})` : ` achievements (${pct(g.percent)})`) : null,
         g.merged && g.anyTotal ? h('span', {}, h('b', {}, `${int(g.anyEarned)}/${int(g.anyTotal)}`), ' in any version') : null,
-        g.firstPlayed ? h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed))) : null,
+        g.firstPlayed ? h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed)))
+          : g.firstPlayedBy ? h('span', {}, 'First played by ', h('b', {}, date(g.firstPlayedBy))) : null,
         h('span', {}, 'Last played ', h('b', {}, date(g.lastPlayed))),
         g.completed ? h('span', {}, 'Completed ', h('b', {}, date(g.completed))) : null)),
     activity,
@@ -356,10 +357,10 @@ function activityFor(g) {
     const srcs = [...new Set(months.flatMap(([, , f]) => f.src || []))];
     const lines = [];
     lines.push(cum.before
-      ? `Starts ${date(`${cum.start}T12:00:00Z`)} at ${hours(cum.base)}: your total now minus the ${hours(cum.tracked)} tracked since then.`
+      ? `Starts ${date(`${cum.start}T12:00:00Z`)} at ${hours(cum.base)}: your total now minus the ${hours(cum.tracked)} tracked${cum.estimated > 0 ? ` and ${hours(cum.estimated)} estimated` : ''} since then.`
       : `Starts when you first played it, ${date(`${cum.start}T12:00:00Z`)}.`);
     if (cum.estimated > 0) {
-      lines.push(`${hours(cum.estimated)} of this is estimated: play in grey stretches, worked out from your achievement unlocks and how much you played per day either side.`);
+      lines.push(`${hours(cum.estimated)} of this is estimated: play no source measured, placed using your achievement unlocks and how much you played per day around it.`);
     }
     if (rec && rec.d7) {
       const w = (x, label) => (x.minutes > 0 ? `+${dur(x.minutes)} ${label}, on ${x.days} day${x.days === 1 ? '' : 's'}` : `Not played ${label}`);

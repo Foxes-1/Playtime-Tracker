@@ -65,8 +65,13 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
             series = [by_key[v["key"]]["_series"] for v in grp["versions"]]
             detail["monthly"] = cb.monthly(series, row["firstPlayed"], today)
             detail["recent"] = cb.recent(series, today)
-            detail["cumulative"] = cb.cumulative(series, row["minutes"], row["firstPlayed"], today, row.get("lastPlayed"),
-                                                 [a["earnedAt"] for v in detail["versions"] for a in v["achievements"] if a.get("earnedAt")])
+            # each version's own line (its own first play, evidence and estimates), added up
+            parts = []
+            for v in grp["versions"]:
+                vr = by_key[v["key"]]
+                parts.append(cb.cumulative([vr["_series"]], vr["minutes"], vr["firstPlayed"], today, vr.get("lastPlayed"),
+                                           [a["earnedAt"] for a in vr["_ach"] if a.get("earnedAt")]))
+            detail["cumulative"] = cb.combine_lines(parts, series, today)
             games.append(row)
             write_json(out / "data" / "games" / f"{grp['key']}.json", detail, compact=True)
             for v in detail["versions"]:

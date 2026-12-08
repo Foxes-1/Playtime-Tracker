@@ -163,6 +163,18 @@ def merged_row(group: dict, lists: dict[str, tuple]) -> tuple[dict, dict]:
         vals = [g[field] for g in vs if g.get(field)]
         return fn(vals) if vals else None
 
+    # a version without a first-played date still shows play by its earliest known date (last play or first unlock)
+    first = pick("firstPlayed", min)
+    first_by = None
+    for g, dv in zip(vs, detail_versions):
+        if g.get("firstPlayed"):
+            continue
+        seen = [d for d in [g.get("lastPlayed")] + [a.get("earnedAt") for a in dv["achievements"] if a.get("earned")] if d]
+        if seen and (not first or min(seen) < first):
+            first_by = min([first_by] + seen) if first_by else min(seen)
+    if first_by:
+        first = None
+
     platforms = []
     for g in vs:
         for p in g["platforms"] or []:
@@ -179,7 +191,7 @@ def merged_row(group: dict, lists: dict[str, tuple]) -> tuple[dict, dict]:
         "minutes": sum(known) if known else None,
         "playedDays": sum(g.get("playedDays") or 0 for g in vs) or None,
         "sources": sorted({s for g in vs for s in g.get("sources") or []}),
-        "firstPlayed": pick("firstPlayed", min), "lastPlayed": pick("lastPlayed", max), "lastUnlock": pick("lastUnlock", max),
+        "firstPlayed": first, "firstPlayedBy": first_by, "lastPlayed": pick("lastPlayed", max), "lastUnlock": pick("lastUnlock", max),
         "completed": min((g["completed"] for g in complete if g["completed"]), default=None),
         "image": art["image"], "awardsUrl": art["awardsUrl"], "listSource": "merged",
         "bestVersion": best["title"] if best else None,

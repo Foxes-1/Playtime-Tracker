@@ -637,6 +637,17 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
             estimated += base
             base = 0.0
             spans = _merge_spans(spans + [[a, b] for a, b, _ in placed])
+        else:
+            # no uncovered stretch while you were playing: the sources undercounted the play they measured,
+            # so scale that play up (between the first and last play) rather than starting above 0
+            lp = last_played[:10] if last_played else today.isoformat()
+            window = [d for d, (m, ramp) in by_end.items() if ramp <= lp and m > 0]
+            measured = sum(by_end[d][0] for d in window)
+            if measured > 0:
+                for d in window:
+                    by_end[d][0] += base * by_end[d][0] / measured
+                estimated += base
+                base = 0.0
     run = max(base, 0)
     # play on the first day rises across that day, so the line begins the day before
     first_point = (date.fromisoformat(start) - timedelta(days=1)).isoformat() if start in by_end else start
@@ -658,3 +669,40 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
             "before": base > 0.5, "points": points, "gaps": gaps,
             "estimated": round(estimated, 1), "estimatedIn": spans if estimated else [],
             "clamped": base < 0}
+
+
+def combine_lines(parts: list, series_list: list[dict], today: date) -> dict | None:
+    """Several versions' running totals (from cumulative) -> one, by adding them up day by day.
+
+    Each version keeps its own starting point, starting value and estimates; before its line starts, a version
+    counts as what it started at (0 when that's its first play)."""
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+
+    def value(p, d):
+        pts = p["points"]
+        if d <= pts[0][0]:
+            return pts[0][1]
+        if d >= pts[-1][0]:
+            return pts[-1][1]
+        for (d0, v0), (d1, v1) in zip(pts, pts[1:]):
+            if d0 <= d <= d1:
+                t0, t1, t = (date.fromisoformat(x).toordinal() for x in (d0, d1, d))
+                return v0 + (v1 - v0) * (t - t0) / (t1 - t0) if t1 > t0 else v1
+        return pts[-1][1]
+
+    dates = sorted({d for p in parts for d, _ in p["points"]})
+    points = _drop_straight([[d, round(sum(value(p, d) for p in parts), 1)] for d in dates])
+    start = min(p["start"] for p in parts)
+    base = sum(value(p, start) for p in parts)  # a version starting later from its first play adds 0 here
+    cov = sorted((a, b) for s in series_list for a, b in s["coverage"])
+    estimated = sum(p.get("estimated") or 0 for p in parts)
+    return {"start": start, "base": round(base, 1), "tracked": round(sum(p["tracked"] for p in parts), 1),
+            "total": sum(p["total"] for p in parts), "before": base > 0.5, "points": points,
+            "gaps": _gaps(cov, start, today) if cov else [],
+            "estimated": round(estimated, 1),
+            "estimatedIn": _merge_spans([s for p in parts for s in p.get("estimatedIn") or []]) if estimated else [],
+            "clamped": any(p.get("clamped") for p in parts)}
