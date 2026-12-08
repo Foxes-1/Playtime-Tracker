@@ -240,6 +240,14 @@ def run(player_id: str, data_dir: Path, allow_drop: bool = False, client: ex.Cli
     # caches for games that vanished from the profile are kept (history), but flagged in last_run
     orphaned = sorted(p.stem for p in ach_dir.glob("*.json") if p.stem not in by_key) if ach_dir.exists() else []
 
+    # index.json: per-game sync state, shared with the browser userscript so either can pick up where the other left off
+    index = {"version": 1, "gameCount": len(games), "updatedAt": now_iso(), "games": {}}
+    for p in plans:
+        cache = read_json(ach_dir / f"{p['game']['key']}.json")
+        if cache:
+            index["games"][p["game"]["key"]] = {k: cache.get(k) for k in ("title", "fingerprint", "listSource", "listFetchedAt", "total")}
+    write_json(data_dir / "index.json", index, compact=True)
+
     totals = compute_totals(games)
     write_json(data_dir / "games.json", {
         "version": 1,

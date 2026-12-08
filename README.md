@@ -1,84 +1,73 @@
 # Exophase tracker
 
-Keeps a running copy of an Exophase profile (every game, playtime, and every achievement, earned and locked) and publishes it as a dashboard on GitHub Pages. GitHub Actions refreshes the data twice a day and commits each snapshot, so the repository builds up a history over time.
+Keeps a running copy of an Exophase profile (every game, playtime, and every achievement, earned and locked) and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
+
+**How it fits together:** Exophase blocks requests from GitHub's servers, so GitHub can't fetch the data itself. Instead, a userscript in your browser does the fetching, whenever you're on Exophase. It commits the results to this repo, and that commit triggers GitHub Actions to rebuild and publish the dashboard. Nothing has to run on your computer.
 
 **Dashboard**
 - **Games**: search, filter by service and progress, sort. Click a game for its full achievement list, split by DLC, with rarity, EXP and unlock dates. Descriptions of hidden achievements are blurred until you reveal them.
 - **Stats**: unlocks per month, time by service, earned achievements by rarity tier, most played games, rarest and most recent unlocks.
 - **History**: achievements over time (built from unlock dates, so it covers your whole history), hours played at each daily snapshot, and what changed in the last 7, 30 or 90 days.
 
-## Set up on GitHub (about 5 minutes)
+## Setup
 
-1. **Create a new repository** on GitHub. On a free plan, Pages only works on **public** repositories, and the site will be public too. Everything it shows is already public on your Exophase profile.
-2. **Upload this folder** to the repository, from a terminal in this folder:
-   ```bash
-   git init -b main && git add . && git commit -m "Exophase tracker"
-   git remote add origin https://github.com/<you>/<repo>.git
-   git push -u origin main
-   ```
-3. In the repository, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-4. Go to **Actions → Sync Exophase → Run workflow**. The first run downloads everything (around 400 requests, roughly 5 minutes). After that it runs on its own at 05:23 and 17:23 UTC.
-5. The site appears at `https://<you>.github.io/<repo>/`. The link is also on the workflow run page.
+### 1. Repository and Pages
+1. Put the contents of this folder in a GitHub repository. Make sure `.github/workflows/sync.yml` is included: GitHub's web uploader skips folders whose names start with a dot. To add it by hand, use **Add file → Create new file**, type `.github/workflows/sync.yml` as the name and paste the file in.
+2. Go to **Settings → Pages** and set **Source** to **GitHub Actions**.
+3. Check that `config.json` has the right `playerId` and `username`. For Foxes, `playerId` is `5309888`.
 
-If the "Commit data" step fails with a permissions error, open **Settings → Actions → General → Workflow permissions** and choose **Read and write permissions**.
+### 2. A GitHub token for the userscript
+Go to **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**, then:
+- **Resource owner:** you
+- **Repository access:** *Only select repositories*, and pick only this repo
+- **Permissions → Repository permissions → Contents:** **Read and write** (leave everything else as it is)
+- **Expiration:** your choice. When it expires, the sync says the token was rejected, and you generate a new one.
 
-To track a different profile, edit `config.json`. The `playerId` comes from the profile page: open it, press F12, and search the page source for `data-playerid` on the `user-header` element.
+Copy the token. It's shown only once.
 
-## How a sync works
+### 3. The userscript
+1. Install the **Tampermonkey** browser extension.
+2. Open `userscript/exophase-github-sync.user.js` in this repo on GitHub and click **Raw**. Tampermonkey offers to install it.
+3. Open any Exophase page. Click the **"Exophase sync: click to set up"** pill in the bottom-left. You can also reach the panel from the Tampermonkey menu: **Exophase sync: open panel**.
+4. Enter the repo (`owner/name`) and the token, then click **Test connection**, then **Sync now**.
 
-`python -m tracker.sync`:
-1. **Downloads the games list.** This is a few requests, 50 games per page.
-2. **Re-downloads earned achievements only for games whose progress changed.** It decides this from the earned count, the total count, the last unlock and the last-played time.
-3. **Downloads the achievements page** for any game that has no full list yet or gained achievements (new DLC). It also refreshes rarity on the 20 lists that haven't been updated for the longest time, once they're over 14 days old.
-4. **Writes the data:**
-   - `data/games.json`: the latest games and totals
-   - `data/achievements/<key>.json`: one file per game
-   - `data/history.json`: one snapshot per day
-   - `data/last_run.json`: what happened on the last run, including warnings
+The first sync takes about 4 minutes; keep the tab open. It saves progress every 50 games, so closing the tab only loses the last few. After that, it syncs automatically when you visit Exophase and the last sync is more than 12 hours old (you can change the interval in the panel). Those later syncs only fetch games that changed, so they usually take seconds.
 
-A quiet day costs about 6 requests.
+**Where the token lives:** it's kept in Tampermonkey's own storage, not the website's. GitHub requests go through Tampermonkey, so Exophase's page scripts and ads can't read the token.
+
+## What a sync does
+
+1. **Downloads the games list** from Exophase's API.
+2. **For each game whose progress changed** (earned count, total, last unlock or last played), fetches the earned achievements and the game's achievements page. The page has the full list: locked achievements, descriptions, rarity and DLC groups.
+3. **Refreshes rarity on 20 more lists per sync**, starting with the oldest that are over 14 days old.
+4. **Commits** `data/games.json`, the changed `data/achievements/<key>.json` files, `data/history.json` (one snapshot per day), `data/index.json` (sync state) and `data/last_run.json` (what happened, plus any warnings).
 
 **Safety checks:**
-- Every file is written atomically, so a crash can't leave a half-written file.
-- If the games list fails, comes back empty or shrinks by more than 10%, the run stops and the previous data stays.
-- If you really did hide or remove games, run the workflow manually with **allow_drop** ticked, or run `python -m tracker.sync --allow-drop` yourself.
+- If the games list fails, nothing is committed.
+- If the number of games drops by more than 10%, the sync stops and the panel offers **Sync anyway**. Use it only if you really did hide or remove games.
+- If someone else pushes at the same moment, the commit is rebuilt on top of theirs instead of overwriting it.
 
-## Seeding from your browser (if Exophase blocks GitHub)
+## Python tools (optional)
 
-Exophase has no official API. Full achievement lists come from its web pages, which sit behind Cloudflare and may refuse requests from GitHub's servers. If that happens, the sync carries on with earned achievements only, stops after 5 refusals in a row, and reports it in the run summary.
-
-To fill in the full lists anyway, use the userscript in `userscript/`:
-1. Run the userscript on your profile and save its JSON export.
-2. Import it and commit:
-   ```bash
-   pip install -r requirements.txt
-   python -m tracker.sync --import exophase_Foxes_YYYY-MM-DD.json
-   git add data && git commit -m "Seed achievement lists" && git push
-   ```
-
-Imported lists count as complete, and later syncs keep their earned status up to date.
-
-## Run it locally
+`tracker/sync.py` does the same sync from a command line. It's useful if you're on a network Exophase doesn't block. `tracker/build_site.py` builds the dashboard; the workflow uses it.
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python -m tracker.sync
-python -m tracker.build_site --out _site --serve    # http://127.0.0.1:8787/
-python -m unittest discover -s tests -t .           # tests run against a built-in mock Exophase
+python -m tracker.sync                               # sync into data/
+python -m tracker.build_site --out _site --serve     # preview at http://127.0.0.1:8787/
+python -m unittest discover -s tests -t .            # tests (userscript tests need Node + linkedom)
 ```
 
 ## Layout
 
 ```text
-config.json          profile to track
-tracker/exophase.py  HTTP client and page parser
-tracker/sync.py      incremental sync, history, safety checks
-tracker/build_site.py  builds _site/ (only the dashboard and compiled data, never the raw cache)
-site/                dashboard (plain HTML, CSS and JS, no build step)
-tests/               unit and end-to-end tests with a mock Exophase server
-userscript/          browser exporter for one-off exports and seeding
-.github/workflows/sync.yml  schedule, commit and Pages deploy
+config.json                 profile to track
+userscript/exophase-github-sync.user.js   browser sync (the normal way to get data)
+userscript/exophase-full-export.user.js   one-off export to JSON/CSV files
+site/                       dashboard (plain HTML, CSS and JS, no build step)
+tracker/                    Python sync and site builder
+tests/                      tests with mock Exophase and mock GitHub servers
+.github/workflows/sync.yml  builds and deploys the dashboard on every push
 ```
 
 ## Notes
@@ -86,4 +75,4 @@ userscript/          browser exporter for one-off exports and seeding
 - Playtime is whatever each service reports to Exophase. Nintendo games have playtime but no achievements, and some services report no playtime at all.
 - "100% complete" means every achievement is earned. It says nothing about finishing the story.
 - Game artwork and achievement icons load straight from Exophase's image server (`m.exophase.com`).
-- GitHub runs scheduled workflows on a best-effort basis: they can start late. GitHub can also switch off the schedule in public repositories that see no activity for 60 days. If that happens, turn it back on from the Actions tab.
+- Exophase has no official API. If they change their site, the sync may need updating; the panel and `data/last_run.json` will show the errors.
