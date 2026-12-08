@@ -2,7 +2,7 @@
 
 Keeps a running copy of an Exophase profile (every game, playtime, and every achievement, earned and locked) and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
 
-**How it fits together:** A userscript in your browser does the fetching, whenever Exophase is loaded. It commits the results to this repo, and that commit triggers GitHub Actions to rebuild and publish the dashboard.
+**How it fits together:** A browser userscript does the fetching, whenever Exophase is loaded. It commits the results to this repo, and that commit triggers GitHub Actions to rebuild and publish the dashboard.
 
 **Dashboard**
 - **Games**: search, filter by service and progress, sort. Click a game for its full achievement list, split by DLC, with rarity, EXP and unlock dates. Descriptions of hidden achievements are blurred until you reveal them.
