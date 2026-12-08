@@ -170,7 +170,6 @@ def merged_row(group: dict, lists: dict[str, tuple]) -> tuple[dict, dict]:
         "percent": best["percent"] if best else None,
         "earned": best["earned"] if best else 0, "total": best["total"] if best else 0,
         "anyEarned": anyv["earned"] if anyv else None, "anyTotal": anyv["total"] if anyv else None,
-        "exp": sum(g["exp"] or 0 for g in vs),
         "minutes": sum(known) if known else None,
         "firstPlayed": pick("firstPlayed", min), "lastPlayed": pick("lastPlayed", max), "lastUnlock": pick("lastUnlock", max),
         "completed": min((g["completed"] for g in complete if g["completed"]), default=None),
