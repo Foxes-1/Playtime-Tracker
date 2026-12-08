@@ -510,6 +510,18 @@ def _runs(days: list[str]) -> list[list[str]]:
     return runs
 
 
+def _drop_straight(points: list[list]) -> list[list]:
+    """Leave out points that sit on a straight line between their neighbours (a steady daily rise needs two)."""
+    out = points[:1]
+    for i in range(1, len(points) - 1):
+        (d0, v0), (d1, v1), (d2, v2) = out[-1], points[i], points[i + 1]
+        t0, t1, t2 = (date.fromisoformat(x).toordinal() for x in (d0, d1, d2))
+        s0, s1 = (v1 - v0) / (t1 - t0), (v2 - v1) / (t2 - t1)
+        if abs(s0 - s1) > max(0.11, 0.01 * abs(s0)):  # beyond rounding
+            out.append(points[i])
+    return out + points[-1:] if len(points) > 1 else out
+
+
 def _merge_spans(spans: list[list[str]]) -> list[list[str]]:
     """Overlapping or touching [from, to] stretches -> one each."""
     out = []
@@ -525,7 +537,7 @@ def _estimate_spans(gaps, first: str | None, last: str | None, unlocks) -> list[
     """Where untracked playtime most likely happened, as (from, to, share) within the uncovered stretches.
 
     Best evidence first: stretches with achievement unlocks, weighted by unlock days and rising up to the last unlock
-    there; then the stretch holding the first play; then the one holding the last play; otherwise every stretch up
+    there (or the last play, if that's in the same stretch); then the stretch holding the first play; then the one holding the last play; otherwise every stretch up
     to the last play, by length."""
     if last:
         gaps = [[a, min(b, last)] for a, b in gaps if a <= last]
@@ -535,8 +547,8 @@ def _estimate_spans(gaps, first: str | None, last: str | None, unlocks) -> list[
     marked = []
     for a, b in gaps:
         inside = [d for d in days if a <= d <= b]
-        if inside:
-            marked.append((a, inside[-1], len(inside)))
+        if inside:  # up to the last unlock, or the last play if it's in this stretch
+            marked.append((a, b if last and b == last else inside[-1], len(inside)))
     if marked:
         n = sum(w for *_, w in marked)
         return [(a, b, w / n) for a, b, w in marked]
@@ -599,13 +611,19 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
         # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers
         placed = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, unlocks)
         if placed:
-            for a, b, weight in placed:
-                add(b, base * weight, max(start, (date.fromisoformat(a) - timedelta(days=1)).isoformat()))
+            for a, b, weight in placed:  # spread evenly over the stretch's days, on top of any daily estimates
+                d0, d1 = date.fromisoformat(max(a, start)), date.fromisoformat(b)
+                n = (d1 - d0).days + 1
+                for i in range(n):
+                    d = d0 + timedelta(days=i)
+                    add(d.isoformat(), base * weight / n, (d - timedelta(days=1)).isoformat())
             estimated += base
             base = 0.0
             spans = _merge_spans(spans + [[a, b] for a, b, _ in placed])
     run = max(base, 0)
-    points = [[start, round(run, 1)]]
+    # play on the first day rises across that day, so the line begins the day before
+    first_point = (date.fromisoformat(start) - timedelta(days=1)).isoformat() if start in by_end else start
+    points = [[first_point, round(run, 1)]]
     for d in sorted(by_end):
         mins, ramp = by_end[d]
         ramp = max(ramp, points[-1][0])
@@ -618,6 +636,7 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
             points.append([d, round(run, 1)])
     if points[-1][0] < today.isoformat():
         points.append([today.isoformat(), round(max(run, total), 1)])
+    points = _drop_straight(points)
     return {"start": start, "base": round(max(base, 0), 1), "tracked": round(tracked, 1), "total": total,
             "before": base > 0.5, "points": points, "gaps": gaps,
             "estimated": round(estimated, 1), "estimatedIn": spans if estimated else [],
