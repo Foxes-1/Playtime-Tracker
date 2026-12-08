@@ -1,15 +1,9 @@
-"""Build the static dashboard into a folder ready for GitHub Pages.
-
-    python -m tracker.build_site --out _site
-    python -m tracker.build_site --out _site --serve     # preview at http://127.0.0.1:8787/
-
-Only the dashboard files and the compiled data go in — never the raw data/ folder.
-"""
 from __future__ import annotations
 
 import argparse
 import csv
 import functools
+import hashlib
 import http.server
 import json
 import shutil
@@ -36,6 +30,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
             raise SystemExit(f"{out} is not empty and wasn't made by this script — refusing to delete it.")
         shutil.rmtree(out)
     shutil.copytree(site_dir, out)
+    bust_cache(out)
     (out / MARKER).write_text("built by tracker.build_site\n")
     (out / ".nojekyll").write_text("")
 
@@ -83,6 +78,22 @@ GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "tot
             "firstPlayed", "lastPlayed", "lastUnlock", "completed", "gameId", "servicePlayerId", "awardsUrl", "image"]
 ACH_CSV = ["game", "service", "gameId", "order", "name", "description", "group", "hidden", "earned", "earnedAt",
            "rarity", "tier", "exp", "points", "type", "id", "url", "icon"]
+
+
+def bust_cache(out: Path) -> None:
+    """GitHub Pages lets browsers cache files for 10 minutes. Versioned URLs (?v=<hash>) make a plain
+    refresh pick up a new dashboard straight after a deploy."""
+    digest = hashlib.sha1()
+    for name in ("app.js", "charts.js", "style.css"):
+        digest.update((out / name).read_bytes())
+    v = digest.hexdigest()[:10]
+    index = out / "index.html"
+    index.write_text(index.read_text(encoding="utf-8")
+                     .replace('href="style.css"', f'href="style.css?v={v}"')
+                     .replace('src="app.js"', f'src="app.js?v={v}"'), encoding="utf-8")
+    app = out / "app.js"
+    app.write_text(app.read_text(encoding="utf-8").replace("from './charts.js'", f"from './charts.js?v={v}'"),
+                   encoding="utf-8")
 
 
 def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key: dict) -> dict:
