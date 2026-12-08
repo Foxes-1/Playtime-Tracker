@@ -91,11 +91,29 @@ How a merged game is shown:
 
 Each build looks for likely pairs (titles that differ only by words like *Remastered*, *Enhanced* or *Definitive Edition*). It lists them, ready to paste into `merges.json`, under **Possible merges** on the summary page of the workflow run in the **Actions** tab.
 
+## Hiding games
+
+Games listed in `hidden.json` are left off the dashboard and its exports. They're still synced and stored, so nothing is lost if they're taken off the list.
+
+```json
+{
+  "version": 1,
+  "hidden": [1222670, "The Sims 4"]
+}
+```
+
+- **Entries:** Steam app IDs (the number in a game's Steam store address), titles as the dashboard shows them, or keys.
+- **Played games stay:** a listed game with 2.5 hours or more of playtime is still shown.
+- **Merged games stay:** a listed game that's part of a group in `merges.json` stays in that merged game.
+
+The summary page of each workflow run lists what was hidden, what was kept and why, and any entries that matched nothing.
+
 ## Layout
 
 ```text
 config.json                 profile to track (Exophase player id, Steam id and links)
 merges.json                 versions shown as one game
+hidden.json                 games left off the dashboard
 userscript/exophase-github-sync.user.js   browser sync (Exophase, Nintendo, Steam Replay)
 site/                       dashboard (HTML, CSS and JS)
 tracker/                    Steam sync, source combining and site builder

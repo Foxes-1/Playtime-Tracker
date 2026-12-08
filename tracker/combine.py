@@ -217,7 +217,8 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
 
     # ---- Steam index
     owned = {g["appid"]: g for g in (src["steam_owned"] or {}).get("games", []) if g["appid"] not in exclude}
-    names = {int(a): n for a, n in (replay.get("names") or {}).items()}
+    names = {int(a): n for a, n in ((src["steam_owned"] or {}).get("unplayed") or {}).items()}
+    names.update({int(a): n for a, n in (replay.get("names") or {}).items()})
     names.update({a: g["name"] for a, g in owned.items()})
     by_title: dict[str, list[int]] = defaultdict(list)
     by_base: dict[str, list[int]] = defaultdict(list)

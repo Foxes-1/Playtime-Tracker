@@ -203,6 +203,9 @@ def run(steamid: str, key: str, data_dir: Path, exclude: set[int], allow_drop: b
             "hasStats": bool(g.get("has_community_visible_stats")),
             "icon": f"{ICON_BASE}/{g['appid']}/{g['img_icon_url']}.jpg" if g.get("img_icon_url") else "",
         } for g in sorted(played, key=lambda g: g["appid"])],
+        # names only, so unplayed games on Exophase can be linked to their app ID (e.g. for hidden.json)
+        "unplayed": {str(g["appid"]): g.get("name") or str(g["appid"]) for g in sorted(games, key=lambda g: g["appid"])
+                     if not (g.get("playtime_forever") or 0) and g["appid"] not in private},
     }, compact=True)
     hist = read_json(sd / "history.json") or {"version": 1, "days": []}
     day = retrieved[:10]

@@ -1,0 +1,51 @@
+"""hidden.json: games left off the dashboard (they are still synced and stored)."""
+import json
+from pathlib import Path
+
+from .merges import norm
+
+THRESHOLD = 150  # minutes: games played this long or more stay on the dashboard even if listed
+
+
+class HiddenError(ValueError):
+    pass
+
+
+def load(path: Path) -> list:
+    if not path.exists():
+        return []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise HiddenError(f"hidden.json is not valid JSON: {e}") from e
+    entries = doc.get("hidden") if isinstance(doc, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(x, (int, str)) and not isinstance(x, bool) for x in entries):
+        raise HiddenError('hidden.json needs a "hidden" list of Steam app IDs, titles or keys')
+    return entries
+
+
+def resolve(entries: list, rows: list[dict], merged_keys: set) -> tuple[set, dict]:
+    """-> (keys to leave off the dashboard, what happened to each entry for the build report)."""
+    by_app, by_key, by_title = {}, {}, {}
+    for r in rows:
+        if r.get("appid") is not None:
+            by_app.setdefault(int(r["appid"]), []).append(r)
+        by_key[r["key"]] = [r]
+        by_title.setdefault(norm(r["title"]), []).append(r)
+    hide, report = set(), {"hidden": [], "played": [], "merged": [], "unmatched": []}
+    for e in entries:
+        if isinstance(e, int):
+            found = by_app.get(e, [])
+        else:
+            found = by_key.get(e) or by_title.get(norm(e), [])
+        if not found:
+            report["unmatched"].append(e)
+        for r in found:
+            if r["key"] in merged_keys:
+                report["merged"].append(r["title"])
+            elif (r.get("minutes") or 0) >= THRESHOLD:
+                report["played"].append(r["title"])
+            else:
+                hide.add(r["key"])
+                report["hidden"].append(r["title"])
+    return hide, report

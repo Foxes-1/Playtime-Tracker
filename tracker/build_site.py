@@ -13,6 +13,7 @@ from pathlib import Path
 from datetime import date, datetime, timezone
 
 from . import combine as cb
+from . import hidden as hd
 from . import merges as mg
 from .sync import ROOT, read_json, write_json
 
@@ -24,7 +25,7 @@ ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity",
 
 
 def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "site", merges_file: Path | None = None,
-          config_file: Path | None = None, today: date | None = None) -> dict:
+          config_file: Path | None = None, today: date | None = None, hidden_file: Path | None = None) -> dict:
     games_doc = read_json(data_dir / "games.json")
     if not games_doc or not games_doc.get("games"):
         raise SystemExit("data/games.json is missing or empty — run the sync first.")
@@ -49,6 +50,13 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     except mg.MergeError as e:
         raise SystemExit(f"merges.json: {e}")
     in_group = {v["key"]: grp for grp in groups for v in grp["versions"]}
+    # hidden.json: left off the dashboard (and its exports), unless played 2.5h+ or part of a merged game
+    try:
+        hidden, hidden_report = hd.resolve(hd.load(ROOT / "hidden.json" if hidden_file is None else hidden_file),
+                                           rows, set(in_group))
+    except hd.HiddenError as e:
+        raise SystemExit(str(e))
+    rows = [r for r in rows if r["key"] not in hidden]
     suggestions = mg.suggest(rows, set(in_group))
     lists = {r["key"]: (r.get("listSource"), r["_ach"]) for r in rows}
     by_key = {r["key"]: r for r in rows}
@@ -150,11 +158,13 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     write_json(out / "data" / "summary.json", summary, compact=True)
     write_json(out / "data" / "unlocks.json", unlocks, compact=True)
     write_json(out / "data" / "monthly.json", monthly_doc, compact=True)
-    write_json(out / "data" / "history.json", read_json(data_dir / "history.json", {"version": 1, "days": []}),
-               compact=True)
+    history = read_json(data_dir / "history.json", {"version": 1, "days": []})
+    for day in history.get("days") or []:
+        day["games"] = {k: v for k, v in (day.get("games") or {}).items() if k not in hidden}
+    write_json(out / "data" / "history.json", history, compact=True)
     report = {"merged": [{"title": grp["title"], "versions": [v["title"] for v in grp["versions"]],
                           "artwork": grp["artwork"]["title"]} for grp in groups],
-              "notes": notes, "suggestions": suggestions, "sources": combine_notes}
+              "notes": notes, "suggestions": suggestions, "sources": combine_notes, "hidden": hidden_report}
     return {"games": len(games), "unlocks": len(unlocks), "report": report}
 
 
@@ -189,6 +199,18 @@ def write_report(path: Path, report: dict) -> None:
         lines.append(f"- Played Exophase Steam games with no matching Steam app ({len(src['steamUnmatched'])}); add "
                      f"`\"steam\": {{\"links\": {{\"Title\": appid}}}}` to config.json to link one: "
                      f"{', '.join(src['steamUnmatched'][:40])}")
+
+    hid = report.get("hidden") or {}
+    if any(hid.values()):
+        lines += ["", "## Hidden games", ""]
+        if hid.get("hidden"):
+            lines.append(f"- Left off the dashboard ({len(hid['hidden'])}): {', '.join(hid['hidden'])}")
+        if hid.get("played"):
+            lines.append(f"- Kept, played 2.5h or more ({len(hid['played'])}): {', '.join(hid['played'])}")
+        if hid.get("merged"):
+            lines.append(f"- Kept, part of a merged game ({len(hid['merged'])}): {', '.join(hid['merged'])}")
+        if hid.get("unmatched"):
+            lines.append(f"- In `hidden.json` but not found ({len(hid['unmatched'])}): {', '.join(map(str, hid['unmatched']))}")
 
     if report["suggestions"]:
         lines += ["", "### Possible merges", "",
