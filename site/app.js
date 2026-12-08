@@ -59,7 +59,7 @@ async function getJSON(path) {
 // ---------- state ----------
 const S = {
   summary: null, unlocks: null, history: null,
-  q: '', service: 'all', status: 'all', sort: 'playtime', limit: 60,
+  q: '', service: 'all', status: 'all', sort: 'playtime',
   gamesByKey: new Map(),
 };
 const lazy = {
@@ -88,7 +88,6 @@ function renderHeader() {
     ['Achievements', int(t.earned), `of ${int(t.possible)} (${pct((100 * t.earned) / Math.max(1, t.possible))})`],
     ['Average completion', pct(t.averageCompletion), 'across games with achievements'],
     ['100% completed', int(t.completed), 'games'],
-    ['Exophase EXP', int(t.exp), ''],
   ];
   $('#tiles').replaceChildren(...tiles.map(([l, v, n]) => h('div', { class: 'tile' },
     h('div', { class: 'label' }, l), h('div', { class: 'value' }, v), n ? h('div', { class: 'note' }, n) : null)));
@@ -126,12 +125,12 @@ function renderGames(view) {
   const services = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
   const chip = (key, label, n, color) => h('button', {
     class: 'chip', 'aria-pressed': String(S.service === key),
-    onclick: () => { S.service = key; S.limit = 60; renderGames(view); },
+    onclick: () => { S.service = key; renderGames(view); },
   }, color ? h('span', { class: 'dot', style: `background:${color}` }) : null, label, h('span', { class: 'n' }, n));
 
   const search = h('input', { type: 'search', placeholder: 'Search games…', value: S.q, 'aria-label': 'Search games',
-    oninput: (e) => { S.q = e.target.value; S.limit = 60; drawList(); } });
-  const sel = (obj, val, on, label) => h('select', { 'aria-label': label, onchange: (e) => { on(e.target.value); S.limit = 60; drawList(); } },
+    oninput: (e) => { S.q = e.target.value; drawList(); } });
+  const sel = (obj, val, on, label) => h('select', { 'aria-label': label, onchange: (e) => { on(e.target.value); drawList(); } },
     Object.entries(obj).map(([k, [l]]) => h('option', { value: k, selected: k === val }, l)));
 
   const listWrap = h('div');
@@ -146,13 +145,9 @@ function renderGames(view) {
 
   function drawList() {
     const games = filteredGames();
-    const shown = games.slice(0, S.limit);
-    const list = h('div', { class: 'list', role: 'list' }, shown.length ? shown.map(gameRow)
+    const list = h('div', { class: 'list', role: 'list' }, games.length ? games.map(gameRow)
       : h('div', { class: 'empty' }, 'No games match.'));
-    listWrap.replaceChildren(...[
-      h('div', { class: 'count' }, `${int(games.length)} game${games.length === 1 ? '' : 's'}`), list,
-      games.length > shown.length ? h('button', { class: 'ghost more', onclick: () => { S.limit += 100; drawList(); } },
-        `Show more (${int(games.length - shown.length)} left)`) : null].filter(Boolean));
+    listWrap.replaceChildren(h('div', { class: 'count' }, `${int(games.length)} game${games.length === 1 ? '' : 's'}`), list);
   }
   drawList();
 }
@@ -296,7 +291,6 @@ function achRow(a, reveal) {
     h('div', { style: 'min-width:0' }, h('div', { class: 'n' }, a.name, a.hidden ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'hidden') : null), desc),
     h('div', { class: 'side' },
       a.rarity != null ? h('div', {}, h('b', {}, pct(a.rarity)), ' ', a.tier || '') : null,
-      a.exp != null ? h('div', {}, `${int(Math.round(a.exp))} EXP`) : null,
       a.earned ? h('div', { class: 'when', title: a.earnedIn ? `Earned in: ${a.earnedIn.join(', ')}` : null }, a.earnedAt ? date(a.earnedAt) : 'Earned') : null,
       a.earnedIn && a.earnedIn.length > 1 ? h('div', { title: a.earnedIn.join('\n') }, `in ${a.earnedIn.length} versions`) : null));
 }
