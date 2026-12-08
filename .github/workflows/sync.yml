@@ -1,21 +1,30 @@
-name: Build dashboard
+name: Sync and build
 
 on:
+  schedule:
+    - cron: "41 6,18 * * *"   # twice a day (UTC); GitHub may run scheduled jobs late
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      allow_drop:
+        description: "Accept a big drop in played Steam games (only after checking)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: pages
-  cancel-in-progress: true   # a newer sync supersedes an in-progress build
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    permissions:
+      contents: write
     outputs:
       has_data: ${{ steps.check.outputs.has_data }}
     steps:
@@ -27,27 +36,49 @@ jobs:
           else echo "has_data=false" >> "$GITHUB_OUTPUT"; echo "::notice::No data yet. Run the browser sync once (see README)."; fi
 
       - uses: actions/setup-python@v7
-        if: steps.check.outputs.has_data == 'true'
         with:
           python-version: "3.13"
           cache: pip
 
-      - if: steps.check.outputs.has_data == 'true'
-        run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt
 
       - name: Tests
-        if: steps.check.outputs.has_data == 'true' && hashFiles('tests/test_tracker.py') != ''
+        if: hashFiles('tests/test_tracker.py') != ''
         run: python -B -m unittest discover -s tests -t .
 
+      - name: Sync Steam
+        if: github.event_name != 'push'
+        env:
+          STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
+        run: python -B -m tracker.steam_sync ${{ inputs.allow_drop && '--allow-drop' || '' }}
+
+      - name: Commit Steam data
+        if: github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/steam
+          if git diff --cached --quiet; then
+            echo "No Steam changes."
+          else
+            git commit -m "Steam sync $(date -u +%Y-%m-%dT%H:%MZ)"
+            git pull --rebase origin main   # the browser sync may have pushed meanwhile; data folders don't overlap
+            git push
+          fi
+
       - name: Last sync summary
-        if: steps.check.outputs.has_data == 'true' && hashFiles('data/last_run.json') != ''
+        if: steps.check.outputs.has_data == 'true'
         run: |
           python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          r = json.load(open("data/last_run.json"))
-          print(f"Last sync ({r.get('source', 'python')}) finished {r['finishedAt']}: **{r['games']} games**, {r['updated']} updated")
-          if r.get("missingFullLists"): print(f"\n{len(r['missingFullLists'])} games without a full achievement list yet.")
-          for w in r.get("warnings", [])[:50]: print(f"- {w}")
+          import json, os
+          for path, label in (("data/last_run.json", "Exophase/Nintendo (browser)"), ("data/steam/last_run.json", "Steam")):
+              if not os.path.exists(path):
+                  continue
+              r = json.load(open(path))
+              print(f"**{label}** finished {r['finishedAt']}: {r['games']} games, {r['updated']} updated")
+              for w in r.get("warnings", [])[:30]:
+                  print(f"- {w}")
+              print()
           EOF
 
       - name: Build site
