@@ -1,10 +1,10 @@
 {
  "source": "browser",
- "startedAt": "2026-12-08T06:10:24Z",
- "finishedAt": "2026-12-08T06:10:31Z",
- "requests": 12,
- "games": 253,
- "updated": 0,
+ "startedAt": "2026-12-08T12:46:50Z",
+ "finishedAt": "2026-12-08T12:46:59Z",
+ "requests": 16,
+ "games": 254,
+ "updated": 2,
  "pagesBlocked": false,
  "missingFullLists": [],
  "orphanedCaches": [],
@@ -12,16 +12,10 @@
  "nintendo": {
   "titles": 38,
   "hidden": 61,
-  "retrievedAt": "2026-12-08T06:10:37Z",
+  "retrievedAt": "2026-12-08T12:47:05Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
   }
- },
- "replay": [
-  2022,
-  2023,
-  2024,
-  2025
- ]
+ }
 }

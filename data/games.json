@@ -1,34 +1,82 @@
 {
  "version": 1,
  "playerId": "5309888",
- "generatedAt": "2026-12-08T06:10:31Z",
- "retrievedAt": "2026-12-08T06:10:28Z",
+ "generatedAt": "2026-12-08T12:46:59Z",
+ "retrievedAt": "2026-12-08T12:46:53Z",
  "totals": {
-  "games": 253,
-  "gamesWithAchievements": 201,
+  "games": 254,
+  "gamesWithAchievements": 202,
   "completed": 10,
-  "earned": 1773,
-  "possible": 13700,
-  "exp": 145089,
-  "minutes": 481098,
+  "earned": 1775,
+  "possible": 13751,
+  "exp": 145207,
+  "minutes": 481144,
   "unknownPlaytime": 42,
-  "averageCompletion": 14.16,
+  "averageCompletion": 14.1,
   "byService": {
+   "steam": {
+    "games": 223,
+    "minutes": 322884,
+    "earned": 1775,
+    "total": 13751
+   },
    "nintendo": {
     "games": 31,
     "minutes": 158260,
     "earned": 0,
     "total": 0
-   },
-   "steam": {
-    "games": 222,
-    "minutes": 322838,
-    "earned": 1773,
-    "total": 13700
    }
   }
  },
  "games": [
+  {
+   "key": "5309889-11580",
+   "gameId": 11580,
+   "servicePlayerId": 5309889,
+   "title": "American Truck Simulator",
+   "service": "steam",
+   "platforms": [
+    "Steam"
+   ],
+   "status": "partial",
+   "percent": 5,
+   "earned": 8,
+   "total": 140,
+   "exp": 272,
+   "playtime": "12h 13m",
+   "minutes": 733,
+   "firstPlayed": "2018-05-15T17:24:49Z",
+   "lastPlayed": "2026-12-08T12:11:17Z",
+   "lastUnlock": null,
+   "completed": null,
+   "awardsUrl": "https://www.exophase.com/game/american-truck-simulator-steam/achievements/",
+   "image": "https://m.exophase.com/steam/games/t/b36e5.png?9039cf65dbb9ac7c1a5e58a013d601de",
+   "cover": "https://m.exophase.com/steam/games/m/b36e5.png?9039cf65dbb9ac7c1a5e58a013d601de"
+  },
+  {
+   "key": "5309889-627609",
+   "gameId": 627609,
+   "servicePlayerId": 5309889,
+   "title": "Red Dead Redemption",
+   "service": "steam",
+   "platforms": [
+    "Steam"
+   ],
+   "status": "partial",
+   "percent": 1,
+   "earned": 1,
+   "total": 51,
+   "exp": 25,
+   "playtime": "46m",
+   "minutes": 46,
+   "firstPlayed": "2026-12-08T11:10:08Z",
+   "lastPlayed": "2026-12-08T11:10:08Z",
+   "lastUnlock": null,
+   "completed": null,
+   "awardsUrl": "https://www.exophase.com/game/red-dead-redemption-steam/achievements/",
+   "image": "https://m.exophase.com/steam/games/t/5540444.png?5b99506a0eb9a48049ff54ee4593481e",
+   "cover": "https://m.exophase.com/steam/games/m/5540444.png?5b99506a0eb9a48049ff54ee4593481e"
+  },
   {
    "key": "5309890-523698",
    "gameId": 523698,
@@ -2410,30 +2458,6 @@
    "awardsUrl": "https://www.exophase.com/game/final-fantasy-xv-windows-edition-steam/achievements/",
    "image": "https://m.exophase.com/steam/games/t/0e7bj.png?ddb66ae2e35b6d7e6e9d3841683b858f",
    "cover": "https://m.exophase.com/steam/games/m/0e7bj.png?ddb66ae2e35b6d7e6e9d3841683b858f"
-  },
-  {
-   "key": "5309889-11580",
-   "gameId": 11580,
-   "servicePlayerId": 5309889,
-   "title": "American Truck Simulator",
-   "service": "steam",
-   "platforms": [
-    "Steam"
-   ],
-   "status": "partial",
-   "percent": 5,
-   "earned": 7,
-   "total": 140,
-   "exp": 179,
-   "playtime": "12h 13m",
-   "minutes": 733,
-   "firstPlayed": "2018-05-15T17:24:49Z",
-   "lastPlayed": "2018-05-28T17:28:42Z",
-   "lastUnlock": null,
-   "completed": null,
-   "awardsUrl": "https://www.exophase.com/game/american-truck-simulator-steam/achievements/",
-   "image": "https://m.exophase.com/steam/games/t/b36e5.png?9039cf65dbb9ac7c1a5e58a013d601de",
-   "cover": "https://m.exophase.com/steam/games/m/b36e5.png?9039cf65dbb9ac7c1a5e58a013d601de"
   },
   {
    "key": "5309889-9436",
