@@ -46,7 +46,8 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
 
     # merges: several rows shown as one game
     try:
-        groups, notes = mg.resolve(mg.load(ROOT / "merges.json" if merges_file is None else merges_file), rows)
+        merges = mg.load(ROOT / "merges.json" if merges_file is None else merges_file)
+        groups, notes = mg.resolve(merges, rows)
     except mg.MergeError as e:
         raise SystemExit(f"merges.json: {e}")
     in_group = {v["key"]: grp for grp in groups for v in grp["versions"]}
@@ -62,7 +63,11 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     hidden_report["excluded"] = excluded_report["hidden"]
     hidden_report["merged"] += excluded_report["merged"]
     hidden_report["unmatched"] += excluded_report["unmatched"]
+    hidden_report["mergedUnplayed"] += excluded_report["mergedUnplayed"]
     rows = [r for r in rows if r["key"] not in hidden]
+    if hidden & set(in_group):  # never-played hidden versions dropped from merges: work the merges out again
+        groups, notes = mg.resolve(merges, rows)
+        in_group = {v["key"]: grp for grp in groups for v in grp["versions"]}
     suggestions = mg.suggest(rows, set(in_group))
     lists = {r["key"]: (r.get("listSource"), r["_ach"]) for r in rows}
     by_key = {r["key"]: r for r in rows}
@@ -213,6 +218,9 @@ def write_report(path: Path, report: dict) -> None:
             lines.append(f"- Left off the dashboard ({len(hid['hidden'])}): {', '.join(hid['hidden'])}")
         if hid.get("played"):
             lines.append(f"- Kept, played 2.5h or more ({len(hid['played'])}): {', '.join(hid['played'])}")
+        if hid.get("mergedUnplayed"):
+            lines.append(f"- Left off, never played (dropped from their merged games) ({len(hid['mergedUnplayed'])}): "
+                         f"{', '.join(hid['mergedUnplayed'])}")
         if hid.get("merged"):
             lines.append(f"- Kept, part of a merged game ({len(hid['merged'])}): {', '.join(hid['merged'])}")
         if hid.get("excluded"):
