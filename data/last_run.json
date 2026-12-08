@@ -1,23 +1,27 @@
 {
  "source": "browser",
- "startedAt": "2026-12-08T05:11:11Z",
- "finishedAt": "2026-12-08T05:11:17Z",
+ "startedAt": "2026-12-08T05:20:17Z",
+ "finishedAt": "2026-12-08T05:20:29Z",
  "requests": 12,
  "games": 253,
  "updated": 0,
  "pagesBlocked": false,
  "missingFullLists": [],
  "orphanedCaches": [],
- "warnings": [
-  "Steam Replay: open or reload any store.steampowered.com page while signed in to Steam, then fetch again. The script picks up your Steam sign-in there, as Firefox doesn’t share it with other sites"
- ],
+ "warnings": [],
  "nintendo": {
   "titles": 38,
   "hidden": 61,
-  "retrievedAt": "2026-12-08T05:11:22Z",
+  "retrievedAt": "2026-12-08T05:20:35Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
   }
- }
+ },
+ "replay": [
+  2022,
+  2023,
+  2024,
+  2025
+ ]
 }
