@@ -164,6 +164,16 @@ table.data td.r, table.data th.r { text-align: right; }
 .drawer-title { display: grid; grid-template-columns: 72px 1fr; gap: 14px; align-items: center; padding-right: 40px; }
 .drawer-title img { width: 72px; height: 72px; border-radius: 10px; object-fit: cover; background: var(--surface-2); }
 .drawer-title h2 { margin: 0; font-size: 20px; }
+.activity { padding: 14px 20px 0; }
+.activity .chart { margin-top: 4px; }
+.activity .desc { color: var(--ink-2); font-size: 12px; margin: 8px 0 0; line-height: 1.6; }
+.act-h { font-size: 13px; color: var(--ink-2); font-weight: 650; margin: 16px 0 6px; }
+.mini-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.mini-tile { background: var(--surface); border-radius: 8px; padding: 9px 11px; }
+.mini-tile .v { font-size: 18px; font-weight: 650; }
+.mini-tile .l { color: var(--ink-2); font-size: 11px; }
+.activity .fine { color: var(--ink-3); font-size: 11px; }
+.note-box.muted { padding: 6px 0; font-size: 13px; }
 .drawer-body { padding: 14px 20px 40px; }
 .mini-stats { display: flex; gap: 18px; flex-wrap: wrap; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2); }
 .mini-stats b { color: var(--ink); }
