@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.0.0
+// @version      1.0.1
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
 // @grant        GM_getValue
@@ -13,14 +13,6 @@
 // @noframes
 // ==/UserScript==
 
-/*
- * Why a browser script: Exophase blocks requests from GitHub's servers, but not from your browser.
- * So the browser fetches the data and commits it to your repo; GitHub Actions only builds the site.
- *
- * Open the panel from the Tampermonkey menu ("Exophase sync: open panel") or the pill bottom-left.
- * The GitHub token is kept in Tampermonkey's storage (not the page's), and GitHub requests go through
- * Tampermonkey rather than the page, so Exophase's page scripts can't see it.
- */
 (function () {
   'use strict';
 
@@ -331,6 +323,8 @@
     function githubRepo(api, { repo, branch = 'main', blobGapMs = 1100 } = {}) {
       const staged = new Map(); // path -> blob sha
       let lastBlob = 0;
+      let knownHead = null; // the commit we last pushed: never trust a (possibly cached) read over it
+      const fresh = (path) => `${path}${path.includes('?') ? '&' : '?'}_=${Date.now()}`; // defeat HTTP caching of GETs
       async function call(method, path, body, accept) {
         const res = await api(method, `/repos/${repo}${path}`, body, accept);
         if (res.status === 401) throw new Error('GitHub rejected the token (expired or wrong?)');
@@ -344,7 +338,7 @@
       }
       return {
         async readJSON(path) {
-          const res = await call('GET', `/contents/${path}?ref=${encodeURIComponent(branch)}`, null, 'application/vnd.github.raw+json');
+          const res = await call('GET', fresh(`/contents/${path}?ref=${encodeURIComponent(branch)}`), null, 'application/vnd.github.raw+json');
           if (!res) return null;
           try { return JSON.parse(res.text); } catch { throw new Error(`${path} in the repo isn't valid JSON`); }
         },
@@ -359,8 +353,8 @@
         async commit(message) {
           if (!staged.size) return null;
           for (let attempt = 0; attempt < 3; attempt++) {
-            const ref = JSON.parse((await call('GET', `/git/ref/heads/${encodeURIComponent(branch)}`)).text);
-            const head = ref.object.sha;
+            let head = knownHead;
+            if (!head) head = JSON.parse((await call('GET', fresh(`/git/ref/heads/${encodeURIComponent(branch)}`))).text).object.sha;
             const baseTree = JSON.parse((await call('GET', `/git/commits/${head}`)).text).tree.sha;
             const tree = JSON.parse((await call('POST', '/git/trees', {
               base_tree: baseTree,
@@ -370,9 +364,12 @@
             try {
               await call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false });
               staged.clear();
+              knownHead = commit;
               return commit;
             } catch (e) {
               if (e.status !== 422 || attempt === 2) throw e; // 422 = someone pushed meanwhile: rebuild on the new head
+              knownHead = null;
+              await sleep(1500);
             }
           }
           return null;
@@ -399,10 +396,11 @@
         method, url: 'https://api.github.com' + path,
         headers: {
           Authorization: `Bearer ${token}`, Accept: accept || 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28', ...(body ? { 'Content-Type': 'application/json' } : {}),
+          'X-GitHub-Api-Version': '2022-11-28', 'Cache-Control': 'no-cache', ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
         data: body ? JSON.stringify(body) : undefined,
         anonymous: true,
+        nocache: true,
         timeout: 60000,
         onload: (r) => resolve({ status: r.status, text: r.responseText || '' }),
         onerror: () => reject(new Error('Network error talking to GitHub')),
