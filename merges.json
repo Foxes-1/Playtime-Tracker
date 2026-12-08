@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "merges": [
+    {
+      "title": "Grand Theft Auto V",
+      "games": ["Grand Theft Auto V Legacy", "Grand Theft Auto V Enhanced"]
+    },
+    {
+      "title": "The Elder Scrolls V: Skyrim",
+      "games": ["The Elder Scrolls V: Skyrim", "The Elder Scrolls V: Skyrim Special Edition"]
+    },
+    {
+      "title": "Hyrule Warriors: Age of Calamity",
+      "games": ["Hyrule Warriors: Age of Calamity", "Hyrule Warriors: Age of Calamity – Definitive Edition"]
+    }
+  ]
+}
