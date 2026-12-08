@@ -345,7 +345,7 @@ function activityFor(g) {
         tip: `${date(`${d}T12:00:00Z`)}\n${hours(m)} played${prev != null && m > prev ? ` (+${dur(m - prev)})` : ''}` };
     });
     const bands = cum.gaps.map(([a, b]) => ({ from: new Date(`${a}T00:00:00`), to: new Date(`${b}T23:59:59`) }));
-    line(chart, pts, { height: 170, zero: false, area: false, bands, format: (v) => `${compactNum(v)}h` });
+    line(chart, pts, { height: 170, zero: true, area: false, bands, format: (v) => `${compactNum(v)}h` });
     const months = (data && data.monthly) || [];
     const srcs = [...new Set(months.flatMap(([, , f]) => f.src || []))];
     const lines = [];
