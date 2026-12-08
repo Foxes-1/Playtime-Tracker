@@ -55,6 +55,11 @@ button, input, select { font: inherit; color: inherit; }
 .top .sub { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
 .top .sub a { color: var(--ink-2); }
 
+/* export links */
+.exports { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.exports-label { color: var(--ink-2); font-size: 12px; margin-right: 2px; }
+.exports a.ghost { text-decoration: none; padding: 5px 10px; background: var(--surface); }
+
 /* stat tiles */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
 .tile { background: var(--surface); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }

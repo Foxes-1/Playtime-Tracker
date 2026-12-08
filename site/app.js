@@ -15,8 +15,10 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const int = (n) => (n ?? 0).toLocaleString('en-GB');
-const hours = (min) => (min == null ? 'Unknown' : min < 60 ? `${min}m` : `${int(Math.round(min / 60))}h`);
-const hoursExact = (min) => (min == null ? 'Unknown' : `${Math.floor(min / 60)}h ${min % 60}m`);
+// hours to one decimal place everywhere
+const hours = (min) => (min == null ? 'Unknown'
+  : `${(min / 60).toLocaleString('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}h`);
+const hoursExact = hours;
 const pct = (v) => `${(v ?? 0).toLocaleString('en-GB', { maximumFractionDigits: 1 })}%`;
 const date = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
@@ -56,7 +58,7 @@ async function getJSON(path) {
 // ---------- state ----------
 const S = {
   summary: null, unlocks: null, history: null,
-  q: '', service: 'all', status: 'all', sort: 'lastPlayed', limit: 60,
+  q: '', service: 'all', status: 'all', sort: 'playtime', limit: 60,
   gamesByKey: new Map(),
 };
 const lazy = {
@@ -72,9 +74,16 @@ function renderHeader() {
   const up = $('#updated');
   up.textContent = `Data from Exophase, updated ${ago(s.retrievedAt)} (${dateTime(s.retrievedAt)})`;
   if (safeUrl(s.profileUrl)) up.append(' · ', h('a', { href: s.profileUrl, rel: 'noopener' }, 'Exophase profile'));
+  if (s.exports) {
+    $('#exports').replaceChildren(
+      h('span', { class: 'exports-label' }, 'Export'),
+      ...[['json', 'Full data (JSON)'], ['gamesCsv', 'Games (CSV)'], ['achievementsCsv', 'Achievements (CSV)']]
+        .filter(([k]) => s.exports[k])
+        .map(([k, label]) => h('a', { class: 'ghost', href: s.exports[k].path, download: s.exports[k].name }, label)));
+  }
   const tiles = [
     ['Games', int(t.games), `${int(t.gamesWithAchievements)} with achievements`],
-    ['Time played', `${int(Math.round(t.minutes / 60))} h`, t.unknownPlaytime ? `${t.unknownPlaytime} games without playtime` : 'as reported by each service'],
+    ['Time played', hours(t.minutes), t.unknownPlaytime ? `${t.unknownPlaytime} games without playtime` : 'as reported by each service'],
     ['Achievements', int(t.earned), `of ${int(t.possible)} (${pct((100 * t.earned) / Math.max(1, t.possible))})`],
     ['Average completion', pct(t.averageCompletion), 'across games with achievements'],
     ['100% completed', int(t.completed), 'games'],
@@ -86,8 +95,8 @@ function renderHeader() {
 
 // ---------- games tab ----------
 const SORTS = {
-  lastPlayed: ['Last played', (a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '')],
   playtime: ['Most played', (a, b) => (b.minutes ?? -1) - (a.minutes ?? -1)],
+  lastPlayed: ['Last played', (a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '')],
   completion: ['Completion', (a, b) => (b.percent ?? -1) - (a.percent ?? -1) || b.earned - a.earned],
   earned: ['Achievements earned', (a, b) => b.earned - a.earned],
   lastUnlock: ['Latest unlock', (a, b) => (b.lastUnlock || '').localeCompare(a.lastUnlock || '')],
@@ -139,10 +148,10 @@ function renderGames(view) {
     const shown = games.slice(0, S.limit);
     const list = h('div', { class: 'list', role: 'list' }, shown.length ? shown.map(gameRow)
       : h('div', { class: 'empty' }, 'No games match.'));
-    listWrap.replaceChildren(
+    listWrap.replaceChildren(...[
       h('div', { class: 'count' }, `${int(games.length)} game${games.length === 1 ? '' : 's'}`), list,
       games.length > shown.length ? h('button', { class: 'ghost more', onclick: () => { S.limit += 100; drawList(); } },
-        `Show more (${int(games.length - shown.length)} left)`) : null);
+        `Show more (${int(games.length - shown.length)} left)`) : null].filter(Boolean));
   }
   drawList();
 }
@@ -312,16 +321,16 @@ async function renderStats(view) {
         tip: `${m.d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}\n${int(m.value)} achievements` }))),
       () => ({ head: ['Month', 'Achievements'], rows: months.map((m) => [m.d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }), int(m.value)]) }), 'wide'),
     card('Time played by service', 'Hours reported by each service', (el) => hbars(el, bySvc.map(([s, v]) => ({
-      label: svcName(s), value: v.minutes, display: `${int(Math.round(v.minutes / 60))} h`, swatch: svcColor(s), color: svcColor(s),
-      tip: `${svcName(s)}\n${int(Math.round(v.minutes / 60))} h across ${int(v.games)} games` }))),
-      () => ({ head: ['Service', 'Hours', 'Games', 'Achievements'], rows: bySvc.map(([s, v]) => [svcName(s), int(Math.round(v.minutes / 60)), int(v.games), `${int(v.earned)} / ${int(v.total)}`]) })),
+      label: svcName(s), value: v.minutes, display: hours(v.minutes), swatch: svcColor(s), color: svcColor(s),
+      tip: `${svcName(s)}\n${hours(v.minutes)} across ${int(v.games)} games` }))),
+      () => ({ head: ['Service', 'Hours', 'Games', 'Achievements'], rows: bySvc.map(([s, v]) => [svcName(s), hours(v.minutes), int(v.games), `${int(v.earned)} / ${int(v.total)}`]) })),
     card('Earned achievements by rarity', 'Exophase rarity tier of each achievement you’ve unlocked', (el) => hbars(el, tiers.map(({ t, n }) => ({
       label: t, value: n, color: tierColor(t), tip: `${t}\n${int(n)} achievements (${pct((100 * n) / Math.max(1, unlocks.length))})` }))),
       () => ({ head: ['Tier', 'Achievements'], rows: tiers.map(({ t, n }) => [t, int(n)]) })),
     card('Most played games', 'Top 15 by playtime', (el) => hbars(el, topPlayed.map((g) => ({
-      label: g.title, value: g.minutes, display: `${int(Math.round(g.minutes / 60))} h`, swatch: svcColor(g.service),
+      label: g.title, value: g.minutes, display: hours(g.minutes), swatch: svcColor(g.service),
       tip: `${g.title}\n${hoursExact(g.minutes)} on ${svcName(g.service)}` }))),
-      () => ({ head: ['Game', 'Hours'], rows: topPlayed.map((g) => [g.title, int(Math.round(g.minutes / 60))]) }), 'wide'),
+      () => ({ head: ['Game', 'Hours'], rows: topPlayed.map((g) => [g.title, hours(g.minutes)]) }), 'wide'),
     h('section', { class: 'card' }, h('h2', {}, 'Rarest unlocks'), h('p', { class: 'desc' }, 'Lowest share of Exophase players who have them'),
       rarest.length ? feed(rarest, (u) => [h('b', {}, pct(u.rarity)), h('br'), u.tier]) : h('div', { class: 'note-box' }, 'No rarity data yet.')),
     h('section', { class: 'card' }, h('h2', {}, 'Recent unlocks'), h('p', { class: 'desc' }, 'Latest achievements earned'),
@@ -344,8 +353,8 @@ async function renderHistory(view) {
   for (const [d, n] of [...perDay.entries()].sort()) { run += n; cum.push({ x: new Date(d), y: run }); }
   const undated = unlocks.length - dated.length;
 
-  const hoursPts = days.map((d) => ({ x: new Date(d.date), y: Math.round(d.totals.minutes / 60),
-    tip: `${date(d.date)}\n${int(Math.round(d.totals.minutes / 60))} h played · ${int(d.totals.earned)} achievements` }));
+  const hoursPts = days.map((d) => ({ x: new Date(d.date), y: Math.round(d.totals.minutes / 6) / 10,
+    tip: `${date(d.date)}\n${hours(d.totals.minutes)} played · ${int(d.totals.earned)} achievements` }));
 
   const changes = h('section', { class: 'card wide' });
   const windows = [[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'Since tracking began']];
@@ -388,8 +397,8 @@ async function renderHistory(view) {
       () => ({ head: ['Date', 'Total'], rows: cum.filter((_, i) => i % Math.ceil(cum.length / 60) === 0 || i === cum.length - 1).map((p) => [date(p.x.toISOString()), int(p.y)]) }), 'wide'),
     card('Hours played over time', days.length > 1 ? `Total playtime at each daily snapshot since ${date(days[0].date)}`
       : 'Builds up from each daily sync (one snapshot so far)',
-      (el) => line(el, hoursPts, { format: (v) => `${int(v)} h`, zero: false, area: false }),
-      () => ({ head: ['Date', 'Hours', 'Achievements'], rows: days.map((d) => [date(d.date), int(Math.round(d.totals.minutes / 60)), int(d.totals.earned)]) }), 'wide'),
+      (el) => line(el, hoursPts, { format: (v) => hours(v * 60), zero: false, area: false }),
+      () => ({ head: ['Date', 'Hours', 'Achievements'], rows: days.map((d) => [date(d.date), hours(d.totals.minutes), int(d.totals.earned)]) }), 'wide'),
     changes));
 }
 

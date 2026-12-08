@@ -8,6 +8,7 @@ Only the dashboard files and the compiled data go in — never the raw data/ fol
 from __future__ import annotations
 
 import argparse
+import csv
 import functools
 import http.server
 import json
@@ -39,6 +40,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     (out / ".nojekyll").write_text("")
 
     games, unlocks = [], []
+    achievements_by_key = {}
     for g in games_doc["games"]:
         cache = read_json(data_dir / "achievements" / f"{g['key']}.json")
         row = {k: g.get(k) for k in GAME_FIELDS}
@@ -47,6 +49,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
         if not cache or not cache.get("achievements"):
             continue
         achs = [{k: a.get(k) for k in ACH_FIELDS} for a in cache["achievements"]]
+        achievements_by_key[g["key"]] = (cache.get("listSource"), achs)
         write_json(out / "data" / "games" / f"{g['key']}.json",
                    {"key": g["key"], "listSource": cache.get("listSource"), "listFetchedAt": cache.get("listFetchedAt"),
                     "achievements": achs}, compact=True)
@@ -57,7 +60,10 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
                                 "icon": a["icon"]})
     unlocks.sort(key=lambda u: u["at"] or "", reverse=True)
 
+    exports = write_exports(out, games_doc, config, achievements_by_key)
+
     summary = {
+        "exports": exports,
         "username": config.get("username") or "",
         "profileUrl": config.get("profileUrl") or "",
         "playerId": games_doc.get("playerId"),
@@ -71,6 +77,61 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     write_json(out / "data" / "history.json", read_json(data_dir / "history.json", {"version": 1, "days": []}),
                compact=True)
     return {"games": len(games), "unlocks": len(unlocks)}
+
+
+GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "total", "exp", "hours", "minutes",
+            "firstPlayed", "lastPlayed", "lastUnlock", "completed", "gameId", "servicePlayerId", "awardsUrl", "image"]
+ACH_CSV = ["game", "service", "gameId", "order", "name", "description", "group", "hidden", "earned", "earnedAt",
+           "rarity", "tier", "exp", "points", "type", "id", "url", "icon"]
+
+
+def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key: dict) -> dict:
+    """Downloadable copies of everything: one full JSON plus games/achievements CSVs."""
+    username = config.get("username") or "profile"
+    day = (games_doc.get("retrievedAt") or games_doc.get("generatedAt") or "")[:10]
+    base = f"exophase_{''.join(c for c in username if c.isalnum() or c in '-_') or 'profile'}_{day}"
+    games = []
+    for g in games_doc["games"]:
+        source, achs = achievements_by_key.get(g["key"], (None, []))
+        row = dict(g)
+        row["hours"] = round(g["minutes"] / 60, 1) if g.get("minutes") is not None else None
+        row["achievementListSource"] = source
+        row["achievements"] = achs
+        games.append(row)
+    export = {
+        "exportedAt": games_doc.get("generatedAt"),
+        "retrievedAt": games_doc.get("retrievedAt"),
+        "source": "exophase.com",
+        "profile": {"username": config.get("username"), "playerId": games_doc.get("playerId"),
+                    "profileUrl": config.get("profileUrl")},
+        "totals": games_doc.get("totals"),
+        "games": games,
+    }
+    (out / "data").mkdir(parents=True, exist_ok=True)
+    write_json(out / "data" / "export.json", export)
+
+    def cell(v):
+        if isinstance(v, list):
+            return ", ".join(str(x) for x in v)
+        return "" if v is None else v
+
+    with open(out / "data" / "games.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(GAME_CSV)
+        for g in games:
+            w.writerow([cell(g.get(c)) for c in GAME_CSV])
+    with open(out / "data" / "achievements.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(ACH_CSV)
+        for g in games:
+            for a in g["achievements"]:
+                row = {**a, "game": g["title"], "service": g["service"], "gameId": g["gameId"]}
+                w.writerow([cell(row.get(c)) for c in ACH_CSV])
+    return {
+        "json": {"path": "data/export.json", "name": f"{base}.json"},
+        "gamesCsv": {"path": "data/games.csv", "name": f"{base}_games.csv"},
+        "achievementsCsv": {"path": "data/achievements.csv", "name": f"{base}_achievements.csv"},
+    }
 
 
 def main(argv=None) -> int:
