@@ -1,4 +1,4 @@
-# Exophase tracker
+# Playtime tracker
 
 Keeps a running copy of a gaming history (every game, playtime, and every achievement, earned and locked) from Exophase, Steam and Nintendo, and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
 
