@@ -142,7 +142,7 @@ def _in(ranges, d):
 def late_december(app: int, replay: dict, unlock_days, covered) -> list[tuple[str, float]]:
     """Estimated daily play from 15 to 31 December, which Steam Replay never covers.
 
-    Which days: from the 15th if you played that December, to the 31st if your January play began on the 1st;
+    Which days: from the 15th if you played that December, to the 31st if your January play began by the 3rd;
     otherwise only as far as the evidence inside the stretch goes (achievement unlocks, and that year's longest
     play streak running into it). How much: your per-day rate on the days you were actually playing either side,
     from the first day you played that December to the 14th, and from your first day in January to the last sign
@@ -172,7 +172,9 @@ def late_december(app: int, replay: dict, unlock_days, covered) -> list[tuple[st
         jan_first = first_day.get(f"{y + 1}-01")
         evidence = [d for d in unlock_days + streak_days(y) if lo_gap <= d <= hi_gap]
         lo = lo_gap if dec > 0 else (min(evidence) if evidence else None)
-        hi = hi_gap if jan > 0 and jan_first == f"{y + 1}-01-01" else (max(evidence) if evidence else None)
+        # January play starting by the 3rd counts as carrying on (a day or two off over New Year isn't stopping)
+        carries_on = jan > 0 and (jan_first or f"{y + 1}-01-01") <= f"{y + 1}-01-03"
+        hi = hi_gap if carries_on else (max(evidence) if evidence else None)
         if not lo or not hi or lo > hi:
             continue
         rates = []
@@ -609,7 +611,7 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
         spans = _runs(sorted({d for d, _ in late}))
     if from_first and base > 0.5:
         # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers
-        placed = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, unlocks)
+        placed = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, list(unlocks) + [d for d, _ in late])
         if placed:
             for a, b, weight in placed:  # spread evenly over the stretch's days, on top of any daily estimates
                 d0, d1 = date.fromisoformat(max(a, start)), date.fromisoformat(b)
