@@ -4,7 +4,7 @@
     {"title": "Grand Theft Auto V", "games": ["Grand Theft Auto V Legacy", "Grand Theft Auto V Enhanced"]},
     {"title": "The Elder Scrolls V: Skyrim", "games": ["The Elder Scrolls V: Skyrim", "The Elder Scrolls V: Skyrim Special Edition"]},
     {"title": "Hyrule Warriors: Age of Calamity", "games": ["Hyrule Warriors: Age of Calamity", "Hyrule Warriors: Age of Calamity – Definitive Edition"]},
-    {"title": "Assassin's Creed III", "games": ["Assassin's Creed III", "Assassin's Creed III Remastered"]},
+    {"title": "Assassin's Creed III", "games": ["Assassin's Creed III", "Assassin's Creed Liberation", "Assassin's Creed III Remastered"]},
     {"title": "BioShock", "games": ["BioShock", "BioShock Remastered"]},
     {"title": "BioShock 2", "games": ["BioShock 2", "BioShock 2 Remastered"]},
     {"title": "DEATH STRANDING", "games": ["DEATH STRANDING", "DEATH STRANDING DIRECTOR'S CUT"]},
@@ -15,6 +15,8 @@
     {"title": "The Outer Worlds", "games": ["The Outer Worlds", "The Outer Worlds: Spacer's Choice Edition"]},
     {"title": "The Elder Scrolls IV: Oblivion", "games": ["The Elder Scrolls IV: Oblivion Game of the Year Edition (2009)", "The Elder Scrolls IV: Oblivion Remastered"]},
     {"title": "The Talos Principle", "games": ["The Talos Principle", "The Talos Principle: Reawakened"]},
+    {"title": "Assassin's Creed IV Black Flag", "games": ["Assassin's Creed IV Black Flag", "Assassin's Creed Freedom Cry"]},
+    {"title": "HITMAN World of Assassination", "games": ["HITMAN 2", "HITMAN World of Assassination"]},
     {"title": "STEINS;GATE", "games": ["STEINS;GATE", "STEINS;GATE ELITE"]}
   ]
 }
