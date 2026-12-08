@@ -10,6 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import merges as mg
 from .sync import ROOT, read_json, write_json
 
 MARKER = ".exophase-site"
@@ -19,7 +20,7 @@ ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity",
               "url", "icon", "earned", "earnedAt")
 
 
-def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "site") -> dict:
+def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "site", merges_file: Path | None = None) -> dict:
     games_doc = read_json(data_dir / "games.json")
     if not games_doc or not games_doc.get("games"):
         raise SystemExit("data/games.json is missing or empty — run `python -m tracker.sync` first.")
@@ -34,29 +35,63 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     (out / MARKER).write_text("built by tracker.build_site\n")
     (out / ".nojekyll").write_text("")
 
-    games, unlocks = [], []
+    raw_games = games_doc["games"]
     achievements_by_key = {}
-    for g in games_doc["games"]:
+    for g in raw_games:
         cache = read_json(data_dir / "achievements" / f"{g['key']}.json")
-        row = {k: g.get(k) for k in GAME_FIELDS}
-        row["listSource"] = (cache or {}).get("listSource")
-        games.append(row)
-        if not cache or not cache.get("achievements"):
+        if cache and cache.get("achievements"):
+            achievements_by_key[g["key"]] = (cache.get("listSource"),
+                                             [{k: a.get(k) for k in ACH_FIELDS} for a in cache["achievements"]])
+
+    # merges: several Exophase records shown as one game (dashboard only; data and exports stay raw)
+    try:
+        groups, notes = mg.resolve(mg.load(ROOT / "merges.json" if merges_file is None else merges_file), raw_games)
+    except mg.MergeError as e:
+        raise SystemExit(f"merges.json: {e}")
+    in_group = {v["key"]: grp for grp in groups for v in grp["versions"]}
+    suggestions = mg.suggest(raw_games, set(in_group))
+
+    games, unlocks, key_map = [], [], {}
+    done_groups = set()
+    for g in raw_games:
+        grp = in_group.get(g["key"])
+        if grp:
+            key_map[g["key"]] = grp["key"]
+            if grp["key"] in done_groups:
+                continue
+            done_groups.add(grp["key"])
+            row, detail = mg.merged_row(grp, achievements_by_key)
+            games.append(row)
+            write_json(out / "data" / "games" / f"{grp['key']}.json", detail, compact=True)
+            for v in detail["versions"]:
+                for a in v["achievements"]:
+                    if a["earned"]:
+                        unlocks.append(_unlock(grp["key"], a, v["title"]))
             continue
-        achs = [{k: a.get(k) for k in ACH_FIELDS} for a in cache["achievements"]]
-        achievements_by_key[g["key"]] = (cache.get("listSource"), achs)
+        source, achs = achievements_by_key.get(g["key"], (None, []))
+        row = {k: g.get(k) for k in GAME_FIELDS}
+        row["listSource"] = source
+        games.append(row)
+        if not achs:
+            continue
         write_json(out / "data" / "games" / f"{g['key']}.json",
-                   {"key": g["key"], "listSource": cache.get("listSource"), "listFetchedAt": cache.get("listFetchedAt"),
-                    "achievements": achs}, compact=True)
-        for a in achs:
-            if a["earned"]:
-                unlocks.append({"key": g["key"], "id": a["id"], "name": a["name"], "at": a["earnedAt"],
-                                "rarity": a["rarity"], "tier": a["tier"], "exp": a["exp"], "group": a["group"],
-                                "icon": a["icon"]})
+                   {"key": g["key"], "listSource": source, "achievements": achs}, compact=True)
+        unlocks.extend(_unlock(g["key"], a) for a in achs if a["earned"])
     unlocks.sort(key=lambda u: u["at"] or "", reverse=True)
 
-    exports = write_exports(out, games_doc, config, achievements_by_key)
+    exports = write_exports(out, games_doc, config, achievements_by_key, groups)
 
+    # totals: achievement/EXP/playtime numbers stay as Exophase counts them; game counts treat a merge as one game
+    totals = dict(games_doc.get("totals") or {})
+    with_sets = [g for g in games if (g.get("total") or 0) > 0]
+    totals.update({
+        "games": len(games),
+        "gamesWithAchievements": len(with_sets),
+        "completed": sum(1 for g in games if g.get("status") == "complete"),
+        "averageCompletion": round(sum(g.get("percent") or 0 for g in with_sets) / len(with_sets), 2) if with_sets else 0,
+        "mergedVersions": sum(len(grp["versions"]) for grp in groups),
+        "mergedGames": len(groups),
+    })
     summary = {
         "exports": exports,
         "username": config.get("username") or "",
@@ -64,14 +99,45 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
         "playerId": games_doc.get("playerId"),
         "generatedAt": games_doc.get("generatedAt"),
         "retrievedAt": games_doc.get("retrievedAt"),
-        "totals": games_doc.get("totals"),
+        "totals": totals,
+        "keyMap": key_map,
         "games": games,
     }
     write_json(out / "data" / "summary.json", summary, compact=True)
     write_json(out / "data" / "unlocks.json", unlocks, compact=True)
     write_json(out / "data" / "history.json", read_json(data_dir / "history.json", {"version": 1, "days": []}),
                compact=True)
-    return {"games": len(games), "unlocks": len(unlocks)}
+    report = {"merged": [{"title": grp["title"], "versions": [v["title"] for v in grp["versions"]],
+                          "artwork": grp["artwork"]["title"]} for grp in groups],
+              "notes": notes, "suggestions": suggestions}
+    return {"games": len(games), "unlocks": len(unlocks), "report": report}
+
+
+def _unlock(key: str, a: dict, version: str | None = None) -> dict:
+    u = {"key": key, "id": a["id"], "name": a["name"], "at": a["earnedAt"], "rarity": a["rarity"], "tier": a["tier"],
+         "exp": a["exp"], "group": a["group"], "icon": a["icon"]}
+    if version:
+        u["version"] = version
+    return u
+
+
+def write_report(path: Path, report: dict) -> None:
+    """Markdown summary of merges for the GitHub Actions run page."""
+    lines = ["## Merged games", ""]
+    if report["merged"]:
+        for m in report["merged"]:
+            lines.append(f"- **{m['title']}**: {' + '.join(m['versions'])} (artwork from {m['artwork']})")
+    else:
+        lines.append("None yet.")
+    if report["notes"]:
+        lines += ["", "**Notes**", ""] + [f"- {n}" for n in report["notes"]]
+    if report["suggestions"]:
+        lines += ["", "### Possible merges", "",
+                  "These look like versions of the same game. To merge them, add any of these to `merges.json`:", "", "```json"]
+        lines.append(",\n".join(json.dumps(sug, ensure_ascii=False) for sug in report["suggestions"]))
+        lines += ["```"]
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "total", "exp", "hours", "minutes",
@@ -96,7 +162,7 @@ def bust_cache(out: Path) -> None:
                    encoding="utf-8")
 
 
-def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key: dict) -> dict:
+def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key: dict, groups: list | None = None) -> dict:
     """Downloadable copies of everything: one full JSON plus games/achievements CSVs."""
     username = config.get("username") or "profile"
     day = (games_doc.get("retrievedAt") or games_doc.get("generatedAt") or "")[:10]
@@ -116,6 +182,8 @@ def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key:
         "profile": {"username": config.get("username"), "playerId": games_doc.get("playerId"),
                     "profileUrl": config.get("profileUrl")},
         "totals": games_doc.get("totals"),
+        "merges": [{"title": grp["title"], "key": grp["key"], "versions": [v["key"] for v in grp["versions"]]}
+                   for grp in groups or []],
         "games": games,
     }
     (out / "data").mkdir(parents=True, exist_ok=True)
@@ -150,11 +218,20 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="_site")
     ap.add_argument("--data-dir", default=str(ROOT / "data"))
     ap.add_argument("--serve", action="store_true")
+    ap.add_argument("--report", help="append a Markdown merge report to this file (e.g. $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--port", type=int, default=8787)
     args = ap.parse_args(argv)
     out = Path(args.out).resolve()
     stats = build(out, Path(args.data_dir))
     print(f"Built {out}: {stats['games']} games, {stats['unlocks']} unlocks")
+    for m in stats["report"]["merged"]:
+        print(f"  merged: {m['title']} = {' + '.join(m['versions'])}")
+    for n in stats["report"]["notes"]:
+        print(f"  note: {n}")
+    for sug in stats["report"]["suggestions"]:
+        print(f"  possible merge: {json.dumps(sug, ensure_ascii=False)}")
+    if args.report:
+        write_report(Path(args.report), stats["report"])
     if args.serve:
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(out))
         print(f"Serving on http://127.0.0.1:{args.port}/ (Ctrl+C to stop)")
