@@ -200,19 +200,11 @@ async function openGame(key) {
   document.body.style.overflow = 'hidden';
   close.focus();
 
-  const versionsTable = g.merged ? h('table', { class: 'data versions' },
-    h('thead', {}, h('tr', {}, ['Version', 'Played', 'Achievements', 'Last played'].map((c, i) => h('th', { class: i ? 'r' : '' }, c)))),
-    h('tbody', {}, g.versions.map((v) => h('tr', {},
-      h('td', {}, h('span', { class: 'dot', style: `background:${svcColor(v.service)};margin-right:6px` }), v.title),
-      h('td', { class: 'r' }, hours(v.minutes)),
-      h('td', { class: 'r' }, v.total ? `${int(v.earned)}/${int(v.total)} (${pct(v.percent)})` : 'None'),
-      h('td', { class: 'r' }, date(v.lastPlayed)))))) : null;
-
   if (!g.merged && !g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box muted' }, 'No achievements on Exophase for this game.')); return; }
   let data;
   try { data = await getJSON(`data/games/${encodeURIComponent(key)}.json`); }
   catch {
-    body.replaceChildren(...[versionsTable, h('div', { class: 'note-box' }, g.merged
+    body.replaceChildren(...[h('div', { class: 'note-box' }, g.merged
       ? 'None of these versions has achievements on Exophase.' : 'No achievement data downloaded for this game yet.')].filter(Boolean));
     return;
   }
@@ -246,7 +238,6 @@ async function openGame(key) {
   function redraw() { drawFilters(); draw(); }
 
   body.replaceChildren(...[
-    versionsTable,
     !data.merged && data.listSource === 'earned-only' ? h('div', { class: 'warn' },
       'Only earned achievements are available for this game. The full list (locked ones, descriptions, rarity) is fetched on a later sync.') : null,
     filtersEl, list].filter(Boolean));
@@ -281,6 +272,16 @@ async function openGame(key) {
     list.replaceChildren(...(out.length ? out : [h('div', { class: 'note-box' }, 'Nothing matches.')]));
   }
   redraw();
+}
+
+function versionsTable(g) {
+  return g.merged ? h('table', { class: 'data versions' },
+    h('thead', {}, h('tr', {}, ['Version', 'Played', 'Achievements', 'Last played'].map((c, i) => h('th', { class: i ? 'r' : '' }, c)))),
+    h('tbody', {}, g.versions.map((v) => h('tr', {},
+      h('td', {}, h('span', { class: 'dot', style: `background:${svcColor(v.service)};margin-right:6px` }), v.title),
+      h('td', { class: 'r' }, hours(v.minutes)),
+      h('td', { class: 'r' }, v.total ? `${int(v.earned)}/${int(v.total)} (${pct(v.percent)})` : 'None'),
+      h('td', { class: 'r' }, date(v.lastPlayed)))))) : null;
 }
 
 // ---------- playtime rankings & history for one game ----------
@@ -330,7 +331,7 @@ function playStats(pts) {
 function activityFor(g) {
   const wrap = h('section', { class: 'activity' });
   if (!(g.minutes > 0)) {
-    wrap.append(h('div', { class: 'note-box muted' }, g.minutes == null ? 'No playtime reported for this game.' : 'Not played yet.'));
+    wrap.append(...[versionsTable(g), h('div', { class: 'note-box muted' }, g.minutes == null ? 'No playtime reported for this game.' : 'Not played yet.')].filter(Boolean));
     return wrap;
   }
   const r = rankings(g);
@@ -341,7 +342,7 @@ function activityFor(g) {
     tile(`#${int(r.svcRank)}`, `on ${svcName(g.service)} (of ${int(r.svcOf)})`));
   const chart = h('div', { class: 'chart' });
   const note = h('p', { class: 'desc' }, 'Loading playtime history…');
-  wrap.append(tiles, h('h3', { class: 'act-h' }, 'Playtime over time'), chart, note);
+  wrap.append(...[tiles, versionsTable(g), h('h3', { class: 'act-h' }, 'Playtime over time'), chart, note].filter(Boolean));
 
   lazy.history().then((history) => {
     if (!wrap.isConnected && !document.querySelector('.drawer')) return;
