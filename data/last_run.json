@@ -1,7 +1,7 @@
 {
  "source": "browser",
- "startedAt": "2026-12-08T04:57:36Z",
- "finishedAt": "2026-12-08T04:57:43Z",
+ "startedAt": "2026-12-08T05:02:14Z",
+ "finishedAt": "2026-12-08T05:02:20Z",
  "requests": 12,
  "games": 253,
  "updated": 0,
@@ -10,12 +10,12 @@
  "orphanedCaches": [],
  "warnings": [
   "First-played date missing for 138 games; the next sync usually fills them in",
-  "Steam Replay: no Steam data in the repo yet. It appears after the next GitHub Actions run; if this persists, check the STEAM_API_KEY secret and that run’s Sync Steam step"
+  "Steam Replay: Sign in to Steam (store.steampowered.com) in this browser to fetch Steam Replay"
  ],
  "nintendo": {
   "titles": 42,
   "hidden": 57,
-  "retrievedAt": "2026-12-08T04:57:48Z",
+  "retrievedAt": "2026-12-08T05:02:26Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
