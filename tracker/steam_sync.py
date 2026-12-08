@@ -225,7 +225,16 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", default=str(ROOT / "data"))
     ap.add_argument("--allow-drop", action="store_true")
+    ap.add_argument("--min-gap-hours", type=float, default=0,
+                    help="skip if the last Steam sync finished less than this many hours ago")
     args = ap.parse_args(argv)
+    if args.min_gap_hours:
+        last = (read_json(Path(args.data_dir) / "steam" / "last_run.json", {}) or {}).get("finishedAt")
+        if last:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds() / 3600
+            if age < args.min_gap_hours:
+                print(f"Steam synced {age:.1f}h ago; next one is due in {args.min_gap_hours - age:.1f}h.")
+                return 0
     key = os.environ.get("STEAM_API_KEY", "").strip()
     config = read_json(ROOT / "config.json", {}) or {}
     steam_cfg = config.get("steam") or {}

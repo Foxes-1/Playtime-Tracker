@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.2.0
+// @version      1.3.0
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
 // @grant        GM_getValue
@@ -197,7 +197,7 @@
       const rebase = (u) => (webBase ? webBase + new URL(u).pathname : u);
       return {
         get requests() { return count; },
-        async games(playerId, log, sort = 1) {
+        async games(playerId, log, sort = 1, { tolerateRepeats = false } = {}) {
           const games = [];
           const seen = new Set();
           for (let page = 1; page <= 200; page++) {
@@ -208,12 +208,18 @@
               throw new Error(`Games API did not confirm success on page ${page}`);
             }
             if (!batch.length) break;
+            const fresh = [];
             for (const g of batch) {
               const k = gameKey(g);
-              if (seen.has(k)) throw new Error(`Game ${k} repeated in pagination`);
+              if (seen.has(k)) {
+                if (!tolerateRepeats) throw new Error(`Game ${k} repeated in pagination`);
+                continue;
+              }
               seen.add(k);
+              fresh.push(g);
             }
-            games.push(...batch);
+            if (!fresh.length) break;
+            games.push(...fresh);
             log && log(`Games list: ${games.length}`);
             if (batch.length < 50) return games;
           }
@@ -250,10 +256,14 @@
       }
       const retrievedAt = isoNow(now());
       // Exophase's "first played" ordering is the only view that carries first-played dates
-      const firstPlayed = {};
+      // (its order shifts between pages, so repeats are skipped and dates from earlier syncs fill any gaps)
+      const firstPlayed = { ...(index.firstPlayed || {}) };
       try {
-        for (const g of await exo.games(playerId, null, 10)) if (Number(g.firstplayed) > 0) firstPlayed[gameKey(g)] = g.firstplayed;
+        for (const g of await exo.games(playerId, null, 10, { tolerateRepeats: true })) if (Number(g.firstplayed) > 0) firstPlayed[gameKey(g)] = g.firstplayed;
       } catch (e) { warnings.push(`First-played dates unavailable (${e.message})`); }
+      index.firstPlayed = Object.fromEntries(raw.map(gameKey).filter((k) => firstPlayed[k]).map((k) => [k, firstPlayed[k]]));
+      const noDate = raw.filter((g) => !firstPlayed[gameKey(g)] && !(Number(g.firstplayed) > 0)).length;
+      if (noDate) warnings.push(`First-played date missing for ${noDate} game${noDate === 1 ? '' : 's'}; the next sync usually fills ${noDate === 1 ? 'it' : 'them'} in`);
       const games = raw.map((g) => normaliseGame(firstPlayed[gameKey(g)] ? { ...g, firstplayed: firstPlayed[gameKey(g)] } : g));
 
       const cutoff = isoNow(new Date(now().getTime() - STALE_DAYS * 86400000));
@@ -446,17 +456,29 @@
     }
 
     /** A per-game play-history response -> [{date, minutes}]. Field names vary between Nintendo's apps, so be lenient. */
+    const TH_KEYS = ['playedDays', 'dailyPlayHistories', 'dailyPlayHistory', 'playHistories', 'items', 'histories', 'days', 'records'];
+    const thDate = (d) => d && (d.playedDate || d.date || d.playedAt || d.day || d.targetDate);
+    const thMins = (d) => d && (d.minutesPlayed ?? d.totalPlayedMinutes ?? d.playedMinutes ?? d.minutes ?? d.playTime ?? d.playedTime);
     function parseTitleHistory(resp) {
-      const list = resp && [resp.playedDays, resp.dailyPlayHistories, resp.playHistories, resp.items, resp.histories].find(Array.isArray);
-      if (!list) return null;  // not a shape we recognise: treat as "this address doesn't serve per-game history"
+      if (!resp || typeof resp !== 'object') return null;
+      const found = [resp, ...Object.values(resp).filter((v) => v && typeof v === 'object' && !Array.isArray(v))]
+        .flatMap((o) => TH_KEYS.map((k) => o[k])).find(Array.isArray);
+      if (!found) return null;  // not a shape we recognise: treat as "this address doesn't serve per-game history"
       const out = [];
-      for (const d of list) {
-        const when = d.playedDate || d.date || d.playedAt || d.day;
-        const mins = d.minutesPlayed ?? d.totalPlayedMinutes ?? d.playedMinutes ?? d.minutes;
+      for (const d of found) {
+        const when = thDate(d), mins = thMins(d);
         if (!when || mins == null) continue;
         out.push({ date: String(when).slice(0, 10), minutes: Number(mins) || 0 });
       }
       return out;
+    }
+
+    /** Key names of a reply, one level deep, without any values: enough to adapt the parser to a new shape. */
+    function replyShape(j) {
+      if (!j || typeof j !== 'object') return typeof j;
+      const desc = (v) => (Array.isArray(v) ? `[${v.length && v[0] && typeof v[0] === 'object' ? Object.keys(v[0]).join(',') : ''}]`
+        : v && typeof v === 'object' ? `{${Object.keys(v).join(',')}}` : '');
+      return Object.entries(j).slice(0, 12).map(([k, v]) => k + desc(v)).join(' ');
     }
 
     /** Put one game's full day-by-day history into the daily log, marking that game's log complete up to `through`. */
@@ -520,7 +542,7 @@
     }
 
     return { runSync, githubRepo, exophaseClient, parseAwards, normaliseGame, computeTotals, updateHistory, merge, iso, fingerprint,
-      normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, mergeTitleHistory };
+      normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, replyShape, mergeTitleHistory };
   })();
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
@@ -642,37 +664,54 @@
 
   // Per-game history: Nintendo's apps show every day a game was played. The address isn't documented, so the
   // first sync tries the likely ones and remembers which works (shown in the panel and in data/last_run.json).
+  const NS_PAGE = 16;  // the page size Nintendo's own app asks for
   const NS_TITLE_URLS = [
-    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/${id}?limit=100&offset=${off}`,
-    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/game_titles/${id}?limit=100&offset=${off}`,
-    (id, off) => `https://app-api.znej.nintendo.com/api/v1/users/me/play_histories/game_titles/${id}?limit=100&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/game_titles/${id}?limit=${NS_PAGE}&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/${id}?limit=${NS_PAGE}&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v1/users/me/play_histories/game_titles/${id}?limit=${NS_PAGE}&offset=${off}`,
   ];
-  async function nintendoTitleHistory(titleId) {
-    const tried = [];
-    const known = GM_getValue('nsTitleUrl');
-    const order = known != null ? [known] : NS_TITLE_URLS.map((_, i) => i);
-    for (const i of order) {
-      const days = [];
-      for (let off = 0, page = 0; page < 100; page++) {
-        await new Promise((r) => setTimeout(r, 300));
-        const res = await gm('GET', NS_TITLE_URLS[i](titleId, off), { headers: {
-          Authorization: `Bearer ${await nintendoAccessToken()}`, Accept: 'application/json', 'gentry-locale': NS.locale } });
-        const j = parseJSON(res.text);
-        const got = res.status === 200 ? Core.parseTitleHistory(j) : null;
-        if (!got) { tried.push(`#${i + 1}: HTTP ${res.status}${res.status === 200 ? ' (unrecognised reply)' : ''}`); break; }
-        days.push(...got);
-        if (got.length < 100) {
-          if (known == null) GM_setValue('nsTitleUrl', i);
-          return { days, endpoint: i + 1 };
-        }
-        off += got.length;
-      }
-      if (days.length) return { days, endpoint: i + 1 };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function nsGet(url) {
+    for (let attempt = 0; ; attempt++) {
+      await sleep(300);
+      const res = await gm('GET', url, { headers: {
+        Authorization: `Bearer ${await nintendoAccessToken()}`, Accept: 'application/json', 'gentry-locale': NS.locale } });
+      if (res.status < 500 || attempt >= 2) return res;
+      await sleep(2000 * (attempt + 1));  // Nintendo's servers answer 503 now and then: wait and retry
     }
-    if (known != null) GM_setValue('nsTitleUrl', null);
-    const err = new Error(`per-game history not available (${tried.join(', ')})`);
-    err.unavailable = true;
-    throw err;
+  }
+
+  /** One game's day-by-day log from address `i`. Returns { days } or { fail: 'HTTP 404' / 'unrecognised reply …' }. */
+  async function nintendoTitleHistoryAt(i, titleId) {
+    const days = [];
+    for (let off = 0, page = 0; page < 400; page++) {
+      const res = await nsGet(NS_TITLE_URLS[i](titleId, off));
+      const j = parseJSON(res.text);
+      const got = res.status === 200 ? Core.parseTitleHistory(j) : null;
+      if (!got) {
+        if (days.length) break;
+        return { fail: res.status === 200 ? `unrecognised reply: ${Core.replyShape(j)}` : `HTTP ${res.status}`, status: res.status };
+      }
+      const have = new Set(days.map((d) => d.date));
+      const fresh = got.filter((d) => !have.has(d.date));
+      days.push(...fresh);
+      if (got.length < NS_PAGE || !fresh.length) break;
+      off += got.length;
+    }
+    return { days };
+  }
+
+  /** Finds the address that works, trying up to three Switch games before giving up. */
+  async function nintendoFindTitleUrl(probes) {
+    const tried = [];
+    for (const t of probes.slice(0, 3)) {
+      for (let i = 0; i < NS_TITLE_URLS.length; i++) {
+        const r = await nintendoTitleHistoryAt(i, t.titleId);
+        if (r.days) { GM_setValue('nsTitleUrl2', i); return { i, first: { t, days: r.days } }; }
+        tried.push(`${t.name} #${i + 1}: ${r.fail}`);
+      }
+    }
+    return { i: null, tried };
   }
 
   // ---- Steam Replay (needs you signed in to Steam in this browser) ----
@@ -684,7 +723,7 @@
     const exclude = new Set([...((config.steam && config.steam.exclude) || []), ...(state.private || [])].map(Number));
     // only games the Steam sync has listed: it has already left out anything private
     const owned = await repo.readJSON('data/steam/owned.json');
-    if (!owned || !owned.games) throw new Error('waiting for the first Steam sync in GitHub Actions');
+    if (!owned || !owned.games) throw Object.assign(new Error('no Steam data in the repo yet. It appears after the next GitHub Actions run; if this persists, check the STEAM_API_KEY secret and that run’s Sync Steam step'), { waiting: true });
     const allowed = new Set(owned.games.map((g) => Number(g.appid)));
     const cfg = await gm('GET', 'https://store.steampowered.com/pointssummary/ajaxgetasyncconfig', { anonymous: false });
     const token = ((parseJSON(cfg.text) || {}).data || {}).webapi_token;
@@ -726,33 +765,50 @@
           let daily = Core.mergeNintendoDaily(await repo.readJSON('data/nintendo/daily.json'), resp, at);
           // full day-by-day history per game: everything on the first run, then only games played since
           const seen = (await repo.readJSON('data/nintendo/state.json')) || { lastPlayed: {} };
-          const todo = titles.titles.filter((t) => !(daily.complete || {})[t.titleId] || seen.lastPlayed[t.titleId] !== t.lastPlayed);
-          let ok = 0, endpoint = null, unavailable = null;
-          for (const [i, t] of todo.entries()) {
-            log(`Nintendo history ${i + 1}/${todo.length}: ${t.name}`);
-            try {
-              const r = await nintendoTitleHistory(t.titleId);
-              daily = Core.mergeTitleHistory(daily, t.titleId, t.name, r.days, at.slice(0, 10));
-              seen.lastPlayed[t.titleId] = t.lastPlayed;
-              endpoint = r.endpoint;
-              ok++;
-            } catch (e) {
-              if (e.unavailable) { unavailable = e.message; break; }
-              warnings.push(`Nintendo history for ${t.name}: ${e.message}`);
+          // Switch and Switch 2 only: Nintendo's 3DS and Wii U records stop in 2020, before any tracking starts
+          const todo = titles.titles
+            .filter((t) => t.platform === 'Switch' || t.platform === 'Switch 2')
+            .filter((t) => !(daily.complete || {})[t.titleId] || seen.lastPlayed[t.titleId] !== t.lastPlayed)
+            .sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || ''));
+          let ok = 0, unavailable = null, urlIndex = GM_getValue('nsTitleUrl2');
+          const save = (t, days) => {
+            daily = Core.mergeTitleHistory(daily, t.titleId, t.name, days, at.slice(0, 10));
+            seen.lastPlayed[t.titleId] = t.lastPlayed;
+            ok++;
+          };
+          if (todo.length && urlIndex == null) {
+            log(`Nintendo history: finding the per-game address (${todo[0].name})…`);
+            const found = await nintendoFindTitleUrl(todo);
+            if (found.i == null) unavailable = `per-game history not available (${found.tried.join('; ')})`;
+            else { urlIndex = found.i; save(found.first.t, found.first.days); }
+          }
+          let failsInRow = 0;
+          for (const [n, t] of todo.entries()) {
+            if (unavailable) break;
+            if (seen.lastPlayed[t.titleId] === t.lastPlayed && (daily.complete || {})[t.titleId]) continue;
+            log(`Nintendo history ${n + 1}/${todo.length}: ${t.name}`);
+            const r = await nintendoTitleHistoryAt(urlIndex, t.titleId);
+            if (r.days) { save(t, r.days); failsInRow = 0; continue; }
+            if (r.status === 404) { save(t, []); continue; }  // no log kept for this game
+            warnings.push(`Nintendo history for ${t.name}: ${r.fail}`);
+            if (++failsInRow >= 3) {  // the address stopped working: look for it again next sync
+              GM_setValue('nsTitleUrl2', null);
+              unavailable = `per-game history stopped working (${r.fail}); it will be looked for again next sync`;
             }
           }
+          log(unavailable ? 'Nintendo history: per-game logs unavailable, saving the last week only' : `Nintendo history: ${ok} games updated`);
           if (unavailable) warnings.push(`Nintendo: ${unavailable}; only the last week of daily play is saved`);
           await repo.putFile('data/nintendo/daily.json', JSON.stringify(daily) + '\n');
           await repo.putFile('data/nintendo/state.json', JSON.stringify(seen) + '\n');
           report.nintendo = { titles: titles.titles.length, hidden: titles.hiddenCount, retrievedAt: at,
-            perGameHistory: unavailable ? 'unavailable' : { updated: ok, endpoint } };
+            perGameHistory: unavailable ? 'unavailable' : { updated: ok, endpoint: urlIndex == null ? null : urlIndex + 1 } };
         } catch (e) { warnings.push(`Nintendo: ${e.message}`); }
       }
       try {
         const replay = await repo.readJSON('data/steam/replay.json');
         if (forceReplay || replayDue(replay && replay.years)) await steamReplay({ repo, log, report });
       } catch (e) {
-        GM_setValue('replayLast', Date.now());
+        if (!e.waiting) GM_setValue('replayLast', Date.now());
         warnings.push(`Steam Replay: ${e.message}`);
       }
     };

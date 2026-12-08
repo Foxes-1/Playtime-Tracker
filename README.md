@@ -2,7 +2,7 @@
 
 Keeps a running copy of a gaming history (every game, playtime, and every achievement, earned and locked) from Exophase, Steam and Nintendo, and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
 
-**How it fits together:** Exophase and Nintendo block requests from GitHub's servers, so a browser userscript fetches those whenever Exophase is loaded. Steam doesn't, so GitHub Actions syncs it twice a day from Valve's API. Every commit, from either side, triggers GitHub Actions to rebuild and publish the dashboard.
+**How it fits together:** Exophase and Nintendo block requests from GitHub's servers, so a browser userscript fetches those whenever Exophase is loaded. Steam doesn't, so GitHub Actions syncs it from Valve's API twice a day, and after a browser sync if the last Steam sync was more than 6 hours ago. Every commit, from either side, triggers GitHub Actions to rebuild and publish the dashboard.
 
 **Dashboard**
 - **Games**: search, filter by service and progress, sort. Click a game for:
@@ -24,7 +24,7 @@ Keeps a running copy of a gaming history (every game, playtime, and every achiev
 3. **Refreshes rarity on 20 more lists per sync**, starting with the oldest that are over 14 days old.
 4. **Nintendo, if connected**:
    - downloads the play history: every Switch, Switch 2, 3DS and Wii U game, with days played;
-   - downloads each game's day-by-day log: backfilled on the first run, then refreshed for games played since.
+   - downloads each Switch and Switch 2 game's day-by-day log: backfilled on the first run, then refreshed for games played since. (Nintendo's 3DS and Wii U records stop in 2020.)
 5. **Steam Replay, when a finished year since 2022 is missing**: downloads Steam's Year in Review, which gives playtime per game per month. It needs a Steam sign-in in the browser, and only keeps games the Steam sync lists.
 6. **Commits**:
    - `data/games.json` and the changed `data/achievements/<key>.json` files;
@@ -32,7 +32,7 @@ Keeps a running copy of a gaming history (every game, playtime, and every achiev
    - `data/index.json` (sync state) and `data/last_run.json`;
    - the Nintendo files and `data/steam/replay.json`.
 
-**Steam sync** (GitHub Actions, needs the `STEAM_API_KEY` secret):
+**Steam sync** (GitHub Actions, needs the `STEAM_API_KEY` secret; Steam Replay waits for its first run):
 1. **Downloads the played games** with playtime (total and per platform) and last played. Games set to private on Steam are left out.
 2. **For each game whose playtime changed**, fetches its achievements with exact unlock times. It refreshes descriptions and icons every 60 days, and global unlock percentages for 30 games per run once they're 14 days old.
 3. **Commits** `data/steam/owned.json`, the changed `data/steam/achievements/<appid>.json` files and `data/steam/history.json` (one snapshot per day).
@@ -106,6 +106,7 @@ data/nintendo/              Nintendo play history and day-by-day logs
 
 ## Notes
 
-- Playtime is whatever each service reports. Day-by-day logs may start later than the first play.
+- Playtime is whatever each service reports. Nintendo's own records before about March 2025 can be incomplete, so its day-by-day logs may start later than the first play.
 - Steam Replay covers 1 January to about 14 December and appears in mid-December, so the current year's Steam months show as having no data until then.
+- Nintendo's play-history service is undocumented (it's the one Nintendo's own apps use) and only read from. The per-game logs' address isn't documented either; the first sync tries the likely ones and the panel reports whether one worked.
 - Game artwork and icons load from Exophase's, Steam's and Nintendo's image servers.
