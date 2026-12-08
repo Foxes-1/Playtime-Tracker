@@ -139,6 +139,60 @@ def _in(ranges, d):
     return any(a <= d <= b for a, b in ranges)
 
 
+def late_december(app: int, replay: dict, unlock_days, covered) -> list[tuple[str, float]]:
+    """Estimated daily play from 15 to 31 December, which Steam Replay never covers.
+
+    Which days: from the 15th if you played that December, to the 31st if your January play began on the 1st;
+    otherwise only as far as the evidence inside the stretch goes (achievement unlocks, and that year's longest
+    play streak running into it). How much: your per-day rate on the days you were actually playing either side,
+    from the first day you played that December to the 14th, and from your first day in January to the last sign
+    of play that month (an unlock, the end of a streak, or the 31st if you kept playing into February)."""
+    a = str(app)
+    monthly = (replay.get("monthly") or {}).get(a) or {}
+    first_day = (replay.get("firstDay") or {}).get(a) or {}
+    streaks = (replay.get("streaks") or {}).get(a) or {}
+    years = {int(y) for y in replay.get("years") or []}
+    unlock_days = sorted({u[:10] for u in unlock_days if u})
+    mins = lambda m: (monthly.get(m) or [0])[0]
+
+    def streak_days(y):
+        st = streaks.get(str(y))
+        if not st:
+            return []
+        d0 = date.fromisoformat(st[0])
+        return [(d0 + timedelta(days=i)).isoformat() for i in range(int(st[1]))]
+
+    out = []
+    for y in sorted(years):
+        lo_gap, hi_gap = f"{y}-12-15", f"{y}-12-31"
+        days = [(date(y, 12, 15) + timedelta(days=i)).isoformat() for i in range(17)]
+        if all(covered(d) for d in days):
+            continue
+        dec, jan = mins(f"{y}-12"), (mins(f"{y + 1}-01") if y + 1 in years else 0)
+        jan_first = first_day.get(f"{y + 1}-01")
+        evidence = [d for d in unlock_days + streak_days(y) if lo_gap <= d <= hi_gap]
+        lo = lo_gap if dec > 0 else (min(evidence) if evidence else None)
+        hi = hi_gap if jan > 0 and jan_first == f"{y + 1}-01-01" else (max(evidence) if evidence else None)
+        if not lo or not hi or lo > hi:
+            continue
+        rates = []
+        if dec > 0:
+            d0 = date.fromisoformat(first_day.get(f"{y}-12") or f"{y}-12-01")
+            rates.append(dec / max(1, (date(y, 12, 14) - d0).days + 1))
+        if jan > 0:
+            j0 = date.fromisoformat(jan_first or f"{y + 1}-01-01")
+            ends = [d for d in unlock_days + streak_days(y + 1) if d.startswith(f"{y + 1}-01")]
+            if mins(f"{y + 1}-02") > 0:
+                ends.append(f"{y + 1}-01-31")
+            j1 = max(date.fromisoformat(max(ends)) if ends else date(y + 1, 1, 31), j0)
+            rates.append(jan / ((j1 - j0).days + 1))
+        if not rates:
+            continue
+        rate = sum(rates) / len(rates)
+        out += [(d, round(rate, 1)) for d in days if lo <= d <= hi and not covered(d)]
+    return out
+
+
 # ----------------------------------------------------------------------------- the combine itself
 def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[dict], dict]:
     today = today or datetime.now(timezone.utc).date()
@@ -217,14 +271,16 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
     games: list[dict] = []
     used_apps: set[int] = set()
 
-    def series_for(exo_keys=(), app=None, ns_group=None) -> dict:
+    def series_for(exo_keys=(), app=None, ns_group=None, unlocks=()) -> dict:
         events = []  # (date-or-month, minutes, source, exact)
+        estimates = []  # (date, minutes): not measured, only used for the running total
         if app is not None:
             for month, (mins, est) in ((replay.get("monthly") or {}).get(str(app)) or {}).items():
                 events.append((month, mins, "Steam Replay", not est))
             for d, m in snapshot_deltas(sdays, [str(app)]):
                 if not _in(replay_cov, d):
                     events.append((d, m, "Steam", True))
+            estimates = late_december(app, replay, unlocks, lambda d: _in(replay_cov, d) or _in(steam_cov, d))
         group_cov = list(ns_cov)
         if ns_group is not None:
             grp = groups[ns_group]
@@ -245,7 +301,7 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
             cov += replay_cov + steam_cov
         if ns_group is not None:
             cov += group_cov
-        return {"events": events, "coverage": cov}
+        return {"events": events, "coverage": cov, "estimates": estimates}
 
     # ---- Exophase games, enriched
     for g in src["exophase"]["games"]:
@@ -304,7 +360,7 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
             dates = [a["earnedAt"] for a in achs if a["earned"] and a.get("earnedAt")]
             row["lastUnlock"] = _max(row["lastUnlock"], *dates)
         row["_ach"] = achs
-        row["_series"] = series_for([g["key"]], app, ns_group)
+        row["_series"] = series_for([g["key"]], app, ns_group, [a["earnedAt"] for a in achs if a.get("earnedAt")])
         games.append(row)
 
     # ---- Steam games Exophase doesn't list
@@ -321,7 +377,8 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
                "lastPlayed": o["lastPlayed"], "lastUnlock": _max(*[a["earnedAt"] for a in achs if a["earned"]]),
                "completed": None, "image": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{app}/header.jpg",
                "awardsUrl": "", "listSource": "steam" if achs else None, "sources": ["Steam"], "appid": app,
-               "playedDays": None, "_ach": achs, "_series": series_for((), app, None)}
+               "playedDays": None, "_ach": achs,
+               "_series": series_for((), app, None, [a["earnedAt"] for a in achs if a.get("earnedAt")])}
         notes["steamOnly"].append(o["name"])
         games.append(row)
 
@@ -442,6 +499,28 @@ def _gaps(cov, start: str, today: date) -> list[list[str]]:
     return gaps
 
 
+def _runs(days: list[str]) -> list[list[str]]:
+    """Consecutive dates -> [first, last] runs."""
+    runs = []
+    for d in days:
+        if runs and (date.fromisoformat(d) - date.fromisoformat(runs[-1][1])).days == 1:
+            runs[-1][1] = d
+        else:
+            runs.append([d, d])
+    return runs
+
+
+def _merge_spans(spans: list[list[str]]) -> list[list[str]]:
+    """Overlapping or touching [from, to] stretches -> one each."""
+    out = []
+    for a, b in sorted(spans):
+        if out and (date.fromisoformat(a) - date.fromisoformat(out[-1][1])).days <= 1:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
 def _estimate_spans(gaps, first: str | None, last: str | None, unlocks) -> list[tuple[str, str, float]]:
     """Where untracked playtime most likely happened, as (from, to, share) within the uncovered stretches.
 
@@ -507,13 +586,24 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
     tracked = sum(v[0] for v in by_end.values())
     base = total - tracked
     estimated, spans = 0.0, []
+    late = [(d, m) for s in series_list for d, m in s.get("estimates") or [] if start <= d <= today.isoformat()]
+    late_total = sum(m for _, m in late)
+    if late_total > 0 and base > 0.5:
+        scale = min(1.0, base / late_total)  # never more than the total leaves unaccounted for
+        for d, m in late:
+            add(d, m * scale, (date.fromisoformat(d) - timedelta(days=1)).isoformat())
+        estimated = late_total * scale
+        base -= estimated
+        spans = _runs(sorted({d for d, _ in late}))
     if from_first and base > 0.5:
         # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers
-        spans = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, unlocks)
-        if spans:
-            for a, b, weight in spans:
+        placed = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, unlocks)
+        if placed:
+            for a, b, weight in placed:
                 add(b, base * weight, max(start, (date.fromisoformat(a) - timedelta(days=1)).isoformat()))
-            estimated, base = base, 0.0
+            estimated += base
+            base = 0.0
+            spans = _merge_spans(spans + [[a, b] for a, b, _ in placed])
     run = max(base, 0)
     points = [[start, round(run, 1)]]
     for d in sorted(by_end):
@@ -530,5 +620,5 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
         points.append([today.isoformat(), round(max(run, total), 1)])
     return {"start": start, "base": round(max(base, 0), 1), "tracked": round(tracked, 1), "total": total,
             "before": base > 0.5, "points": points, "gaps": gaps,
-            "estimated": round(estimated, 1), "estimatedIn": [[a, b] for a, b, _ in spans] if estimated else [],
+            "estimated": round(estimated, 1), "estimatedIn": spans if estimated else [],
             "clamped": base < 0}
