@@ -339,11 +339,11 @@ function activityFor(g) {
       note.textContent = 'No playtime history for this game yet. It builds up from the syncs.';
       return;
     }
-    const estEnds = new Set((cum.estimatedIn || []).map(([, b]) => b));
+    const isEst = (d) => (cum.estimatedIn || []).some(([a, b]) => a <= d && d <= b);
     const pts = cum.points.map(([d, m], i) => {
       const prev = i ? cum.points[i - 1][1] : null;
       return { x: new Date(`${d}T12:00:00`), y: Math.round(m / 6) / 10,
-        tip: `${date(`${d}T12:00:00Z`)}\n${hours(m)} played${prev != null && m > prev ? ` (+${dur(m - prev)}${estEnds.has(d) ? ', estimated' : ''})` : ''}` };
+        tip: `${date(`${d}T12:00:00Z`)}\n${hours(m)} played${prev != null && m > prev ? ` (+${dur(m - prev)}${isEst(d) ? ', estimated' : ''})` : ''}` };
     });
     const bands = cum.gaps.map(([a, b]) => ({ from: new Date(`${a}T00:00:00`), to: new Date(`${b}T23:59:59`) }));
     line(chart, pts, { height: 170, zero: true, area: false, bands, format: (v) => `${compactNum(v)}h` });
@@ -354,7 +354,7 @@ function activityFor(g) {
       ? `Starts ${date(`${cum.start}T12:00:00Z`)} at ${hours(cum.base)}: your total now minus the ${hours(cum.tracked)} tracked since then.`
       : `Starts when you first played it, ${date(`${cum.start}T12:00:00Z`)}.`);
     if (cum.estimated > 0) {
-      lines.push(`${hours(cum.estimated)} was played while nothing was tracking it, so it's estimated as a steady rise across the grey stretch${cum.estimatedIn.length === 1 ? '' : 'es'} up to your last play.`);
+      lines.push(`${hours(cum.estimated)} of this is estimated: play in grey stretches, worked out from your achievement unlocks and how much you played per day either side.`);
     }
     if (rec && rec.d7) {
       const w = (x, label) => (x.minutes > 0 ? `+${dur(x.minutes)} ${label}, on ${x.days} day${x.days === 1 ? '' : 's'}` : `Not played ${label}`);
