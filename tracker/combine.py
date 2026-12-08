@@ -427,13 +427,30 @@ def _event_day(when: str) -> str:
     return ((date(y, m, 1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)).isoformat()
 
 
-def cumulative(series_list: list[dict], total, first_played: str | None, today: date) -> dict | None:
+def _gaps(cov, start: str, today: date) -> list[list[str]]:
+    """Stretches inside the chart (3+ days) that no source covers."""
+    gaps, cursor = [], date.fromisoformat(start)
+    for a, b in cov:
+        a_d, b_d = date.fromisoformat(a), min(date.fromisoformat(b), today)
+        if b_d < cursor:
+            continue
+        if a_d > cursor and (a_d - cursor).days >= 3:
+            gaps.append([cursor.isoformat(), (a_d - timedelta(days=1)).isoformat()])
+        cursor = max(cursor, b_d + timedelta(days=1))
+    if cursor <= today and (today - cursor).days >= 2:
+        gaps.append([cursor.isoformat(), today.isoformat()])
+    return gaps
+
+
+def cumulative(series_list: list[dict], total, first_played: str | None, today: date,
+               last_played: str | None = None) -> dict | None:
     """Running total of playtime since tracking began.
 
     The line starts where tracking starts (Steam Replay: Jan 2022; Nintendo's per-game logs: ~Mar 2025; otherwise the
-    first daily sync), or on the first-played date if that's later. Its starting value is the current total minus
-    everything tracked since then, i.e. the playtime you already had by that point. Stretches no source covers are
-    returned as gaps: the line is flat there because nothing was measured, not because nothing was played."""
+    first daily sync), or on the first-played date if that's later. Starting before the first play, its starting value
+    is the current total minus everything tracked since then, i.e. the playtime you already had by that point.
+    Starting on the first play, it starts at 0, and any playtime no source placed is drawn as an estimate rising
+    across the uncovered stretches before the last play. Stretches no source covers are returned as gaps."""
     cov = sorted((a, b) for s in series_list for a, b in s["coverage"])
     if not cov or not total:
         return None
@@ -443,19 +460,36 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
         start = fp
     if start > today.isoformat():
         return None
+    from_first = bool(fp) and start == fp
+    gaps = _gaps(cov, start, today)
     # each event rises over its own period: a month across that month, a day across that day; flat in between
     by_end: dict[str, list] = {}
+
+    def add(d, mins, ramp):
+        e = by_end.setdefault(d, [0.0, ramp])
+        e[0] += mins
+        e[1] = min(e[1], ramp)
+
     for s in series_list:
         for when, mins, _src, _ex in s["events"]:
             d = _event_day(when)
             if not (start <= d <= today.isoformat()):
                 continue
-            ramp = when + "-01" if len(when) == 7 else (date.fromisoformat(d) - timedelta(days=1)).isoformat()
-            e = by_end.setdefault(d, [0.0, ramp])
-            e[0] += mins
-            e[1] = min(e[1], ramp)
+            add(d, mins, when + "-01" if len(when) == 7 else (date.fromisoformat(d) - timedelta(days=1)).isoformat())
     tracked = sum(v[0] for v in by_end.values())
     base = total - tracked
+    estimated, spans = 0.0, []
+    if from_first and base > 0.5:
+        # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers,
+        # and no later than the last play: in the stretch holding the last play if there is one, otherwise spread
+        lp = last_played[:10] if last_played else None
+        holding = [[a, lp] for a, b in gaps if lp and a <= lp <= b]
+        spans = holding or [[a, min(b, lp) if lp else b] for a, b in gaps if not lp or a <= lp]
+        if spans:
+            lengths = [(date.fromisoformat(b) - date.fromisoformat(a)).days + 1 for a, b in spans]
+            for (a, b), n in zip(spans, lengths):
+                add(b, base * n / sum(lengths), max(start, (date.fromisoformat(a) - timedelta(days=1)).isoformat()))
+            estimated, base = base, 0.0
     run = max(base, 0)
     points = [[start, round(run, 1)]]
     for d in sorted(by_end):
@@ -470,18 +504,7 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
             points.append([d, round(run, 1)])
     if points[-1][0] < today.isoformat():
         points.append([today.isoformat(), round(max(run, total), 1)])
-    # uncovered stretches inside the chart (3+ days)
-    gaps, cursor = [], date.fromisoformat(start)
-    end = today
-    for a, b in cov:
-        a_d, b_d = date.fromisoformat(a), min(date.fromisoformat(b), today)
-        if b_d < cursor:
-            continue
-        if a_d > cursor and (a_d - cursor).days >= 3:
-            gaps.append([cursor.isoformat(), (a_d - timedelta(days=1)).isoformat()])
-        cursor = max(cursor, b_d + timedelta(days=1))
-    if cursor <= end and (end - cursor).days >= 2:
-        gaps.append([cursor.isoformat(), end.isoformat()])
     return {"start": start, "base": round(max(base, 0), 1), "tracked": round(tracked, 1), "total": total,
             "before": base > 0.5, "points": points, "gaps": gaps,
+            "estimated": round(estimated, 1), "estimatedIn": spans if estimated else [],
             "clamped": base < 0}
