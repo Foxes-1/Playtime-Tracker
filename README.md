@@ -16,6 +16,38 @@ Keeps a running copy of an Exophase profile (every game, playtime, and every ach
 3. **Refreshes rarity on 20 more lists per sync**, starting with the oldest that are over 14 days old.
 4. **Commits** `data/games.json`, the changed `data/achievements/<key>.json` files, `data/history.json` (one snapshot per day), `data/index.json` (sync state) and `data/last_run.json`.
 
+## Merging versions of the same game
+
+Some games appear on Exophase more than once: remasters, editions, or separate releases. When listed in `merges.json`, the dashboard shows each group as one game:
+
+```json
+{
+  "version": 1,
+  "merges": [
+    { "title": "Grand Theft Auto V", "games": ["Grand Theft Auto V Legacy", "Grand Theft Auto V Enhanced"] },
+    { "title": "The Elder Scrolls V: Skyrim", "games": ["The Elder Scrolls V: Skyrim", "The Elder Scrolls V: Skyrim Special Edition"],
+      "artwork": "The Elder Scrolls V: Skyrim Special Edition" }
+  ]
+}
+```
+
+- **`games`:** exact titles as Exophase shows them (capitals, dashes and quote marks don't matter), or keys like `5309889-4378`.
+- **`title`:** optional. By default it's the newest version's title with the edition wording removed.
+- **`artwork`:** optional. By default it's the newest version.
+
+How a merged game is shown:
+- **Playtime:** the versions added together.
+- **Last played:** the most recent of the versions.
+- **Progress bar:** the best version's progress.
+- **The game's panel:**
+  - a table of the versions;
+  - each version's achievements in its own section;
+  - an **Earned in any version** view, when the versions share the same achievement list.
+- **Totals:** the Games count counts a merged game once. The achievement, EXP and playtime totals stay exactly as Exophase counts them.
+- **Exports:** the downloads stay raw, one entry per Exophase record, plus a `merges` list.
+
+Each build looks for likely pairs (titles that differ only by words like *Remastered*, *Enhanced* or *Definitive Edition*). It lists them, ready to paste into `merges.json`, under **Possible merges** on the summary page of the workflow run in the **Actions** tab.
+
 ## Layout
 
 ```text
