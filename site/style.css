@@ -167,6 +167,10 @@ table.data td.r, table.data th.r { text-align: right; }
 .drawer-body { padding: 14px 20px 40px; }
 .mini-stats { display: flex; gap: 18px; flex-wrap: wrap; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2); }
 .mini-stats b { color: var(--ink); }
+.version-h { font-size: 15px; margin: 22px 0 4px; display: flex; justify-content: space-between; gap: 8px; }
+.version-h span:last-child { color: var(--ink-2); font-weight: 500; font-size: 13px; }
+table.data.versions { margin: 4px 0 14px; background: var(--surface); border-radius: 8px; }
+table.data.versions td, table.data.versions th { padding: 6px 8px; }
 .group-h { font-size: 13px; font-weight: 650; margin: 18px 0 6px; color: var(--ink-2); display: flex; justify-content: space-between; }
 .ach { display: grid; grid-template-columns: 44px minmax(0,1fr) 112px; gap: 12px; align-items: center; padding: 9px 10px; background: var(--surface); border-radius: 8px; margin-bottom: 6px; }
 .ach img { width: 44px; height: 44px; border-radius: 6px; background: var(--surface-2); }
