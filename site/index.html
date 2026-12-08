@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Gaming tracker</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23257de0'/%3E%3Cpath d='M9 17h14M16 10v14' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1 id="who">Gaming tracker</h1>
+      <div class="sub" id="updated">Loading…</div>
+    </div>
+  </header>
+  <section class="tiles" id="tiles" aria-label="Totals"></section>
+  <nav class="tabs" aria-label="Sections">
+    <a href="#games" data-tab="games">Games</a>
+    <a href="#stats" data-tab="stats">Stats</a>
+    <a href="#history" data-tab="history">History</a>
+  </nav>
+  <main id="view"></main>
+</div>
+<div id="tip" role="tooltip"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
