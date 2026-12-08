@@ -65,7 +65,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
             series = [by_key[v["key"]]["_series"] for v in grp["versions"]]
             detail["monthly"] = cb.monthly(series, row["firstPlayed"], today)
             detail["recent"] = cb.recent(series, today)
-            detail["cumulative"] = cb.cumulative(series, row["minutes"], row["firstPlayed"], today)
+            detail["cumulative"] = cb.cumulative(series, row["minutes"], row["firstPlayed"], today, row.get("lastPlayed"))
             games.append(row)
             write_json(out / "data" / "games" / f"{grp['key']}.json", detail, compact=True)
             for v in detail["versions"]:
@@ -76,7 +76,7 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
         write_json(out / "data" / "games" / f"{r['key']}.json", {
             "key": r["key"], "listSource": r.get("listSource"), "achievements": r["_ach"],
             "monthly": cb.monthly([r["_series"]], r["firstPlayed"], today), "recent": cb.recent([r["_series"]], today),
-            "cumulative": cb.cumulative([r["_series"]], r["minutes"], r["firstPlayed"], today),
+            "cumulative": cb.cumulative([r["_series"]], r["minutes"], r["firstPlayed"], today, r.get("lastPlayed")),
         }, compact=True)
         unlocks.extend(_unlock(r["key"], a) for a in r["_ach"] if a["earned"])
     unlocks.sort(key=lambda u: u["at"] or "", reverse=True)
