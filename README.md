@@ -106,7 +106,6 @@ data/nintendo/              Nintendo play history and day-by-day logs
 
 ## Notes
 
-- Playtime is whatever each service reports. Nintendo's own records before about March 2025 can be incomplete, so its day-by-day logs may start later than the first play.
+- Playtime is whatever each service reports. Day-by-day logs may start later than the first play.
 - Steam Replay covers 1 January to about 14 December and appears in mid-December, so the current year's Steam months show as having no data until then.
-- Nintendo's play-history service is undocumented (it's the one Nintendo's own apps use) and only read from. The per-game logs' address isn't documented either; the first sync tries the likely ones and the panel reports whether one worked.
 - Game artwork and icons load from Exophase's, Steam's and Nintendo's image servers.
