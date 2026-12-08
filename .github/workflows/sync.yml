@@ -1,84 +1,67 @@
-name: Sync Exophase
+name: Build dashboard
 
 on:
-  schedule:
-    - cron: "23 5,17 * * *"   # twice a day (UTC); GitHub may run scheduled jobs late
-  workflow_dispatch:
-    inputs:
-      allow_drop:
-        description: "Accept a big drop in game count (only after checking Exophase)"
-        type: boolean
-        default: false
   push:
     branches: [main]
-    paths: ["site/**", "tracker/**", "config.json", ".github/workflows/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: exophase-sync
-  cancel-in-progress: false
+  group: pages
+  cancel-in-progress: true   # a newer sync supersedes an in-progress build
 
 jobs:
-  sync:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      contents: write
+    timeout-minutes: 15
+    outputs:
+      has_data: ${{ steps.check.outputs.has_data }}
     steps:
       - uses: actions/checkout@v7
 
+      - id: check
+        run: |
+          if [ -f data/games.json ]; then echo "has_data=true" >> "$GITHUB_OUTPUT"
+          else echo "has_data=false" >> "$GITHUB_OUTPUT"; echo "::notice::No data yet. Run the browser sync once (see README)."; fi
+
       - uses: actions/setup-python@v7
+        if: steps.check.outputs.has_data == 'true'
         with:
           python-version: "3.13"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - if: steps.check.outputs.has_data == 'true'
+        run: pip install -r requirements.txt
 
       - name: Tests
-        if: hashFiles('tests/test_tracker.py') != ''
+        if: steps.check.outputs.has_data == 'true' && hashFiles('tests/test_tracker.py') != ''
         run: python -B -m unittest discover -s tests -t .
 
-      - name: Download from Exophase
-        # code pushes just rebuild the site, unless there's no data yet (first setup)
-        if: github.event_name != 'push' || hashFiles('data/games.json') == ''
-        run: python -B -m tracker.sync ${{ inputs.allow_drop && '--allow-drop' || '' }}
-
-      - name: Commit data
-        if: github.event_name != 'push' || hashFiles('data/games.json') != ''
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data
-          if git diff --cached --quiet; then
-            echo "No changes."
-          else
-            git commit -m "Exophase sync $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push
-          fi
-
-      - name: Run summary
-        if: always() && hashFiles('data/last_run.json') != ''
+      - name: Last sync summary
+        if: steps.check.outputs.has_data == 'true' && hashFiles('data/last_run.json') != ''
         run: |
           python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import json
           r = json.load(open("data/last_run.json"))
-          print(f"**{r['games']} games**, {r['updated']} updated, {r['requests']} requests")
-          if r["pagesBlocked"]: print("\n:warning: Achievement pages were blocked this run — see README (Seeding).")
-          if r["missingFullLists"]: print(f"\n{len(r['missingFullLists'])} games still without a full achievement list.")
-          for w in r["warnings"][:50]: print(f"- {w}")
+          print(f"Last sync ({r.get('source', 'python')}) finished {r['finishedAt']}: **{r['games']} games**, {r['updated']} updated")
+          if r.get("missingFullLists"): print(f"\n{len(r['missingFullLists'])} games without a full achievement list yet.")
+          for w in r.get("warnings", [])[:50]: print(f"- {w}")
           EOF
 
       - name: Build site
+        if: steps.check.outputs.has_data == 'true'
         run: python -B -m tracker.build_site --out _site
 
       - uses: actions/upload-pages-artifact@v5
+        if: steps.check.outputs.has_data == 'true'
         with:
           path: _site
 
   deploy:
-    needs: sync
+    needs: build
+    if: needs.build.outputs.has_data == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write
