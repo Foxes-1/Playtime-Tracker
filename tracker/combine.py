@@ -221,17 +221,22 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
     names.update({a: g["name"] for a, g in owned.items()})
     by_title: dict[str, list[int]] = defaultdict(list)
     by_base: dict[str, list[int]] = defaultdict(list)
+    by_compact: dict[str, list[int]] = defaultdict(list)  # spacing ignored: "Persona5" = "Persona 5"
     for app, n in names.items():
         if app in exclude:
             continue
         by_title[norm(n)].append(app)
         by_base[nbase(n)].append(app)
+        by_compact[norm(n).replace(" ", "")].append(app)
 
     def steam_app_for(title: str) -> int | None:
         t = norm(title)
         if t in links:
             return links[t]
         hits = by_title.get(t) or (by_base.get(nbase(title)) if len(by_base.get(nbase(title), [])) == 1 else None)
+        if not hits:
+            compact = by_compact.get(t.replace(" ", ""), [])
+            hits = compact if len(compact) == 1 else None
         return hits[0] if hits and len(hits) == 1 else None
 
     # ---- Nintendo Store groups
@@ -320,7 +325,7 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
         if g["service"] == "steam":
             app = steam_app_for(g["title"])
             if app is None:
-                if owned:  # only worth reporting once the Steam sync is running
+                if owned and (g.get("minutes") or 0) > 0:  # unplayed games have no Steam data to add anyway
                     notes["steamUnmatched"].append(g["title"])
             else:
                 used_apps.add(app)
@@ -342,11 +347,21 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
                 ns_group = k
                 grp = groups[k]
                 grp["matched"] = True
+                # Nintendo's records hold the whole history when they start on (or before) the game's first play;
+                # then its day-by-day log can be more up to date than Exophase's total
+                exo_first = row["firstPlayed"]
+                whole = bool(grp["firstPlayed"]) and all(t in ns_complete for t in grp["titleIds"]) and (
+                    not exo_first or exo_first[:10] >= (date.fromisoformat(grp["firstPlayed"][:10]) - timedelta(days=1)).isoformat())
+                logged = sum(m for _, m in ns_daily_by_group.get(k, []))
+                if whole and max(logged, grp["minutes"] or 0) > (row["minutes"] or 0):
+                    row["minutes"] = round(max(logged, grp["minutes"] or 0))
                 row["firstPlayed"] = _min(row["firstPlayed"], grp["firstPlayed"])
                 row["lastPlayed"] = _max(row["lastPlayed"], grp["lastPlayed"])
                 row["platforms"] = sorted(set(row["platforms"] or []) | set(grp["platforms"]),
                                           key=lambda p: ["Switch", "Switch 2"].index(p) if p in ("Switch", "Switch 2") else 9)
-                row["playedDays"] = grp["days"] or None
+                # days played only means something when Nintendo's records cover (nearly) all of the playtime shown
+                covered = max(logged, grp["minutes"] or 0)
+                row["playedDays"] = (grp["days"] or None) if row["minutes"] and covered >= 0.9 * row["minutes"] else None
                 row["sources"].append("Nintendo")
                 if not row["image"]:
                     row["image"] = grp["image"]

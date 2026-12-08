@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.5.0
-// @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
+// @version      1.5.1
+// @description  Syncs your Exophase games and achievements, Nintendo play history and Steam Replay to your Playtime Tracker GitHub repo.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
 // @grant        GM_getValue
@@ -969,7 +969,7 @@
   function openPanel() {
     if (panel) { panel.remove(); panel = null; return; }
     const s = settings();
-    const repo = el('input', { type: 'text', value: s.repo, placeholder: 'Gameskiller01/Exophase-Exporter' });
+    const repo = el('input', { type: 'text', value: s.repo, placeholder: 'Gameskiller01/Playtime-Tracker' });
     const branch = el('input', { type: 'text', value: s.branch || 'main' });
     const token = el('input', { type: 'password', value: s.token, placeholder: 'github_pat_…', autocomplete: 'off' });
     const hours = el('input', { type: 'number', value: s.autoHours, min: 1, max: 168 });
@@ -995,7 +995,7 @@
     const anyway = el('button', { textContent: 'Sync anyway', style: 'display:none', onclick: () => sync({ manual: true, allowDrop: true }) });
     panel = el('div', { className: 'exs-panel' },
       el('button', { className: 'exs-x', textContent: '×', onclick: openPanel }),
-      el('h3', { textContent: 'Exophase + Nintendo → GitHub sync' }),
+      el('h3', { textContent: 'Playtime Tracker sync' }),
       el('label', { textContent: 'Repository (owner/name)' }), repo,
       el('label', { textContent: 'Branch' }), branch,
       el('label', { textContent: 'GitHub token (fine-grained, Contents: read & write on this repo only)' }), token,
@@ -1005,7 +1005,7 @@
       status,
       nintendoSection(),
       el('h4', { textContent: 'Steam Replay' }),
-      el('div', { className: 'exs-note', textContent: 'Monthly playtime from Steam’s Year in Review (2022 onwards). Fetched automatically whenever a finished year is missing; needs you signed in to Steam in this browser, and the Steam sync in GitHub Actions set up first.' }),
+      el('div', { className: 'exs-note', textContent: 'Monthly playtime from Steam’s Year in Review (2022 onwards). Whenever a finished year is missing, it’s read from Steam’s store the next time a store page is open while you’re signed in; the button opens one now.' }),
       el('div', { className: 'exs-row' }, el('button', { textContent: 'Fetch Steam Replay now', onclick: () => { save(); fetchReplay(); } })));
     panel._status = status;
     panel._go = go;

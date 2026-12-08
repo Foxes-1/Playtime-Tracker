@@ -3,6 +3,9 @@
   "username": "Foxes",
   "profileUrl": "https://www.exophase.com/user/Foxes/",
   "steam": {
-    "steamId": "76561198133688291"
+    "steamId": "76561198133688291",
+    "links": {
+      "Warface": 291480
+    }
   }
 }

@@ -75,8 +75,8 @@ const lazy = {
 // ---------- header & tiles ----------
 function renderHeader() {
   const s = S.summary, t = s.totals;
-  document.title = `${s.username || 'Gaming'} — game tracker`;
-  $('#who').textContent = s.username ? `${s.username}’s games` : 'Gaming tracker';
+  document.title = `${s.username ? `${s.username} — ` : ''}Playtime tracker`;
+  $('#who').textContent = s.username ? `${s.username}’s games` : 'Playtime tracker';
   const up = $('#updated');
   const su = s.sourcesUpdated || { exophase: s.retrievedAt };
   const parts = [['Exophase', su.exophase], ['Steam', su.steam], ['Nintendo', su.nintendo]].filter(([, t]) => t)
@@ -339,6 +339,11 @@ function activityFor(g) {
       note.textContent = 'No playtime history for this game yet. It builds up from the syncs.';
       return;
     }
+    if (cum.tracked < 1 && !(cum.estimated > 0)) {  // nothing played since tracking began: a flat line says nothing
+      chart.remove();
+      note.textContent = `Not played since tracking began (${date(`${cum.start}T12:00:00Z`)})${g.lastPlayed ? `: last played ${date(g.lastPlayed)}` : ''}, so there's no playtime history to chart.`;
+      return;
+    }
     const isEst = (d) => (cum.estimatedIn || []).some(([a, b]) => a <= d && d <= b);
     const pts = cum.points.map(([d, m], i) => {
       const prev = i ? cum.points[i - 1][1] : null;
@@ -537,7 +542,7 @@ async function renderHistory(view) {
     card('Achievements over time', `Running total from unlock dates${undated ? ` (${int(undated)} without a date not shown)` : ''}`,
       (el) => (cum.length ? line(el, cum, { format: (v) => `${int(v)} achievements` }) : el.append('No unlocks yet.')),
       () => ({ head: ['Date', 'Total'], rows: cum.filter((_, i) => i % Math.ceil(cum.length / 60) === 0 || i === cum.length - 1).map((p) => [date(p.x.toISOString()), int(p.y)]) }), 'wide'),
-    card('Hours played per month', 'Steam from Steam Replay (2022 on) and daily syncs; Nintendo from its daily play log, which starts when its sync does. Grey = no data at all; hover a month to see which services had data.',
+    card('Hours played per month', 'Steam from Steam Replay (2022 on) and daily syncs; Nintendo from each game’s day-by-day log (from about March 2025). Grey = no data at all; hover a month to see which services had data.',
       (el) => {
         el.append(h('div', { class: 'legend' }, svcOrder.map((sv) => h('span', {}, h('span', { class: 'dot', style: `background:${svcColor(sv)}` }), svcName(sv)))));
         const box = h('div');

@@ -42,21 +42,22 @@ Keeps a running copy of a gaming history (every game, playtime, and every achiev
 - **Steam games**:
   - **From Steam**: playtime, last played and unlock times.
   - **From Exophase**: DLC groups, rarity tiers and descriptions.
-  - **Matching**: achievements are matched by name.
+  - **Matching**: games are matched by title, ignoring edition wording and spacing; `steam.links` in `config.json` links any that still differ (such as renamed games). Achievements are matched by name.
   - **Steam-only achievements**: they get a tier estimated from Steam's unlock percentage.
   - **Steam-only games**: games missing from Exophase are added.
 - **Nintendo games**:
-  - **From Exophase**: playtime. Nintendo's own figure is used only for games Exophase doesn't list.
-  - **From Nintendo**: platforms and days played.
+  - **From Exophase**: playtime, unless Nintendo's records cover the game's whole history and show more (Exophase can lag behind). Nintendo's own figure is also used for games Exophase doesn't list.
+  - **From Nintendo**: platforms and days played. Days played are only shown when Nintendo's records cover the playtime shown.
   - **First played**: the earliest date any source reports.
   - **Never added up**: Switch and Switch 2 Edition records of the same game overlap.
   - **Extra games**: 3DS, Wii U and Switch games that Exophase never captured.
   - **Hidden games**: titles hidden in Nintendo's app stay hidden.
 - **Playtime over time**: a running total per game.
   - **Starting point**: when tracking begins (Steam Replay in January 2022, Nintendo's logs around March 2025), or the first-played date if that's later.
-  - **Starting value**: the current total minus everything tracked since then.
+  - **Starting value**: 0 when the line starts at the first play. Otherwise, the current total minus everything tracked since then.
+  - **Estimates**: play no source measured is placed in the grey stretches where it most likely happened: those with achievement unlocks, then the one holding the first or last play. Steam Replay's 15–31 December gaps use the per-day rate on the days played either side. Estimates only appear in this chart.
   - **Order of preference**: Steam Replay months come first, then Steam's daily snapshots, then Exophase's. For Nintendo, the day-by-day logs come before Exophase.
-  - **Gaps**: stretches no source covers are shaded as having no data.
+  - **Gaps**: stretches no source covers are shaded as having no data. A game not played since tracking began gets a note instead of a flat line.
 
 ## Merging versions of the same game
 
@@ -93,7 +94,7 @@ Each build looks for likely pairs (titles that differ only by words like *Remast
 ## Layout
 
 ```text
-config.json                 profile to track (Exophase player id, Steam id)
+config.json                 profile to track (Exophase player id, Steam id and links)
 merges.json                 versions shown as one game
 userscript/exophase-github-sync.user.js   browser sync (Exophase, Nintendo, Steam Replay)
 site/                       dashboard (HTML, CSS and JS)

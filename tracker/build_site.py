@@ -181,7 +181,7 @@ def write_report(path: Path, report: dict) -> None:
     if src.get("nintendoHidden"):
         lines.append(f"- {src['nintendoHidden']} titles you hid in Nintendo's app are left out")
     if src.get("steamUnmatched"):
-        lines.append(f"- Exophase Steam games with no matching Steam app ({len(src['steamUnmatched'])}); add "
+        lines.append(f"- Played Exophase Steam games with no matching Steam app ({len(src['steamUnmatched'])}); add "
                      f"`\"steam\": {{\"links\": {{\"Title\": appid}}}}` to config.json to link one: "
                      f"{', '.join(src['steamUnmatched'][:40])}")
 
@@ -220,7 +220,7 @@ def write_exports(out: Path, games_doc: dict, config: dict, rows: list[dict], gr
     """Downloadable copies of everything: one full JSON plus games/achievements CSVs (one entry per record)."""
     username = config.get("username") or "profile"
     day = today.isoformat()
-    base = f"exophase_{''.join(c for c in username if c.isalnum() or c in '-_') or 'profile'}_{day}"
+    base = f"playtime_{''.join(c for c in username if c.isalnum() or c in '-_') or 'profile'}_{day}"
     games = []
     for r in rows:
         g = {k: v for k, v in r.items() if not k.startswith("_")}
