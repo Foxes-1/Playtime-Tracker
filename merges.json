@@ -1,17 +1,16 @@
 {
   "version": 1,
   "merges": [
-    {
-      "title": "Grand Theft Auto V",
-      "games": ["Grand Theft Auto V Legacy", "Grand Theft Auto V Enhanced"]
-    },
-    {
-      "title": "The Elder Scrolls V: Skyrim",
-      "games": ["The Elder Scrolls V: Skyrim", "The Elder Scrolls V: Skyrim Special Edition"]
-    },
-    {
-      "title": "Hyrule Warriors: Age of Calamity",
-      "games": ["Hyrule Warriors: Age of Calamity", "Hyrule Warriors: Age of Calamity – Definitive Edition"]
-    }
+    {"title": "Grand Theft Auto V", "games": ["Grand Theft Auto V Legacy", "Grand Theft Auto V Enhanced"]},
+    {"title": "The Elder Scrolls V: Skyrim", "games": ["The Elder Scrolls V: Skyrim", "The Elder Scrolls V: Skyrim Special Edition"]},
+    {"title": "Hyrule Warriors: Age of Calamity", "games": ["Hyrule Warriors: Age of Calamity", "Hyrule Warriors: Age of Calamity – Definitive Edition"]},
+    {"title": "Assassin's Creed III", "games": ["Assassin's Creed III Remastered", "Assassin's Creed III"]},
+    {"title": "BioShock", "games": ["BioShock", "BioShock Remastered"]},
+    {"title": "BioShock 2", "games": ["BioShock 2 Remastered", "BioShock 2"]},
+    {"title": "DEATH STRANDING", "games": ["DEATH STRANDING DIRECTOR'S CUT", "DEATH STRANDING"]},
+    {"title": "Horizon Zero Dawn", "games": ["Horizon Zero Dawn Remastered", "Horizon Zero Dawn Complete Edition"]},
+    {"title": "Metro Exodus", "games": ["Metro Exodus Enhanced Edition", "Metro Exodus"]},
+    {"title": "Sniper Elite V2", "games": ["Sniper Elite V2 Remastered", "Sniper Elite V2"]},
+    {"title": "The Elder Scrolls IV: Oblivion", "games": ["The Elder Scrolls IV: Oblivion Remastered", "The Elder Scrolls IV: Oblivion Game of the Year Edition (2009)"]}
   ]
 }
