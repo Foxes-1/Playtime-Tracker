@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.3.0
+// @version      1.3.1
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
+// @match        https://store.steampowered.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -262,9 +263,9 @@
         for (const g of await exo.games(playerId, null, 10, { tolerateRepeats: true })) if (Number(g.firstplayed) > 0) firstPlayed[gameKey(g)] = g.firstplayed;
       } catch (e) { warnings.push(`First-played dates unavailable (${e.message})`); }
       index.firstPlayed = Object.fromEntries(raw.map(gameKey).filter((k) => firstPlayed[k]).map((k) => [k, firstPlayed[k]]));
-      const noDate = raw.filter((g) => !firstPlayed[gameKey(g)] && !(Number(g.firstplayed) > 0)).length;
-      if (noDate) warnings.push(`First-played date missing for ${noDate} game${noDate === 1 ? '' : 's'}; the next sync usually fills ${noDate === 1 ? 'it' : 'them'} in`);
       const games = raw.map((g) => normaliseGame(firstPlayed[gameKey(g)] ? { ...g, firstplayed: firstPlayed[gameKey(g)] } : g));
+      const noDate = games.filter((g) => !g.firstPlayed && g.service !== 'steam').length;
+      if (noDate) warnings.push(`First-played date missing for ${noDate} game${noDate === 1 ? '' : 's'}; the next sync usually fills ${noDate === 1 ? 'it' : 'them'} in`);
 
       const cutoff = isoNow(new Date(now().getTime() - STALE_DAYS * 86400000));
       const plans = [];
@@ -547,6 +548,24 @@
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
 
+  // On Steam's store, where Firefox sends your Steam sign-in: keep the token Steam Replay needs, then stop.
+  if (location.hostname === 'store.steampowered.com') {
+    const keep = (token) => {
+      if (!token) return false;
+      let exp = 0;
+      try { exp = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch {}
+      GM_setValue('steamToken', { token, exp: exp || Date.now() + 12 * 3600000 });
+      return true;
+    };
+    let fromPage = null;
+    try { fromPage = JSON.parse(document.getElementById('application_config').dataset.store_user_config).webapi_token; } catch {}
+    if (!keep(fromPage)) {
+      window.fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'include' })
+        .then((r) => r.json()).then((j) => keep(j && j.data && j.data.webapi_token)).catch(() => {});
+    }
+    return;
+  }
+
   // ======================================================================
   // Browser side: settings, GitHub/Exophase transport, auto-sync, UI.
   // ======================================================================
@@ -664,10 +683,10 @@
 
   // Per-game history: Nintendo's apps show every day a game was played. The address isn't documented, so the
   // first sync tries the likely ones and remembers which works (shown in the panel and in data/last_run.json).
-  const NS_PAGE = 16;  // the page size Nintendo's own app asks for
+  const NS_PAGE = 100;
   const NS_TITLE_URLS = [
-    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/game_titles/${id}?limit=${NS_PAGE}&offset=${off}`,
     (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/${id}?limit=${NS_PAGE}&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/game_titles/${id}?limit=${NS_PAGE}&offset=${off}`,
     (id, off) => `https://app-api.znej.nintendo.com/api/v1/users/me/play_histories/game_titles/${id}?limit=${NS_PAGE}&offset=${off}`,
   ];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -725,9 +744,15 @@
     const owned = await repo.readJSON('data/steam/owned.json');
     if (!owned || !owned.games) throw Object.assign(new Error('no Steam data in the repo yet. It appears after the next GitHub Actions run; if this persists, check the STEAM_API_KEY secret and that run’s Sync Steam step'), { waiting: true });
     const allowed = new Set(owned.games.map((g) => Number(g.appid)));
-    const cfg = await gm('GET', 'https://store.steampowered.com/pointssummary/ajaxgetasyncconfig', { anonymous: false });
-    const token = ((parseJSON(cfg.text) || {}).data || {}).webapi_token;
-    if (!token) throw new Error('Sign in to Steam (store.steampowered.com) in this browser to fetch Steam Replay');
+    const kept = GM_getValue('steamToken');
+    let token = kept && kept.exp > Date.now() + 5 * 60000 ? kept.token : null;
+    if (!token) {
+      const cfg = await gm('GET', 'https://store.steampowered.com/pointssummary/ajaxgetasyncconfig', { anonymous: false });
+      token = ((parseJSON(cfg.text) || {}).data || {}).webapi_token;
+    }
+    if (!token) {
+      throw Object.assign(new Error('open or reload any store.steampowered.com page while signed in to Steam, then fetch again. The script picks up your Steam sign-in there, as Firefox doesn’t share it with other sites'), { waiting: true });
+    }
     const years = [];
     for (let y = 2022; y <= new Date().getUTCFullYear(); y++) {
       log(`Steam Replay ${y}…`);
