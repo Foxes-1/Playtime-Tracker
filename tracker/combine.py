@@ -442,15 +442,43 @@ def _gaps(cov, start: str, today: date) -> list[list[str]]:
     return gaps
 
 
+def _estimate_spans(gaps, first: str | None, last: str | None, unlocks) -> list[tuple[str, str, float]]:
+    """Where untracked playtime most likely happened, as (from, to, share) within the uncovered stretches.
+
+    Best evidence first: stretches with achievement unlocks, weighted by unlock days and rising up to the last unlock
+    there; then the stretch holding the first play; then the one holding the last play; otherwise every stretch up
+    to the last play, by length."""
+    if last:
+        gaps = [[a, min(b, last)] for a, b in gaps if a <= last]
+    if not gaps:
+        return []
+    days = sorted({u[:10] for u in unlocks if u})
+    marked = []
+    for a, b in gaps:
+        inside = [d for d in days if a <= d <= b]
+        if inside:
+            marked.append((a, inside[-1], len(inside)))
+    if marked:
+        n = sum(w for *_, w in marked)
+        return [(a, b, w / n) for a, b, w in marked]
+    for anchor in (first, last):
+        for a, b in gaps:
+            if anchor and a <= anchor <= b:
+                return [(a, b, 1.0)]
+    lengths = [(date.fromisoformat(b) - date.fromisoformat(a)).days + 1 for a, b in gaps]
+    return [(a, b, n / sum(lengths)) for (a, b), n in zip(gaps, lengths)]
+
+
 def cumulative(series_list: list[dict], total, first_played: str | None, today: date,
-               last_played: str | None = None) -> dict | None:
+               last_played: str | None = None, unlocks=()) -> dict | None:
     """Running total of playtime since tracking began.
 
     The line starts where tracking starts (Steam Replay: Jan 2022; Nintendo's per-game logs: ~Mar 2025; otherwise the
     first daily sync), or on the first-played date if that's later. Starting before the first play, its starting value
     is the current total minus everything tracked since then, i.e. the playtime you already had by that point.
     Starting on the first play, it starts at 0, and any playtime no source placed is drawn as an estimate rising
-    across the uncovered stretches before the last play. Stretches no source covers are returned as gaps."""
+    across the uncovered stretches where you were most likely playing (see _estimate_spans). Stretches no source
+    covers are returned as gaps."""
     cov = sorted((a, b) for s in series_list for a, b in s["coverage"])
     if not cov or not total:
         return None
@@ -480,15 +508,11 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
     base = total - tracked
     estimated, spans = 0.0, []
     if from_first and base > 0.5:
-        # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers,
-        # and no later than the last play: in the stretch holding the last play if there is one, otherwise spread
-        lp = last_played[:10] if last_played else None
-        holding = [[a, lp] for a, b in gaps if lp and a <= lp <= b]
-        spans = holding or [[a, min(b, lp) if lp else b] for a, b in gaps if not lp or a <= lp]
+        # you had nothing on the day you first played, so the untracked time happened in a stretch nothing covers
+        spans = _estimate_spans(gaps, fp, last_played[:10] if last_played else None, unlocks)
         if spans:
-            lengths = [(date.fromisoformat(b) - date.fromisoformat(a)).days + 1 for a, b in spans]
-            for (a, b), n in zip(spans, lengths):
-                add(b, base * n / sum(lengths), max(start, (date.fromisoformat(a) - timedelta(days=1)).isoformat()))
+            for a, b, weight in spans:
+                add(b, base * weight, max(start, (date.fromisoformat(a) - timedelta(days=1)).isoformat()))
             estimated, base = base, 0.0
     run = max(base, 0)
     points = [[start, round(run, 1)]]
@@ -506,5 +530,5 @@ def cumulative(series_list: list[dict], total, first_played: str | None, today: 
         points.append([today.isoformat(), round(max(run, total), 1)])
     return {"start": start, "base": round(max(base, 0), 1), "tracked": round(tracked, 1), "total": total,
             "before": base > 0.5, "points": points, "gaps": gaps,
-            "estimated": round(estimated, 1), "estimatedIn": spans if estimated else [],
+            "estimated": round(estimated, 1), "estimatedIn": [[a, b] for a, b, _ in spans] if estimated else [],
             "clamped": base < 0}
