@@ -969,7 +969,7 @@
   function openPanel() {
     if (panel) { panel.remove(); panel = null; return; }
     const s = settings();
-    const repo = el('input', { type: 'text', value: s.repo, placeholder: 'Gameskiller01/Playtime-Tracker' });
+    const repo = el('input', { type: 'text', value: s.repo, placeholder: 'Foxes-1/Playtime-Tracker' });
     const branch = el('input', { type: 'text', value: s.branch || 'main' });
     const token = el('input', { type: 'password', value: s.token, placeholder: 'github_pat_…', autocomplete: 'off' });
     const hours = el('input', { type: 'number', value: s.autoHours, min: 1, max: 168 });
