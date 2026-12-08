@@ -45,6 +45,7 @@ const SERVICES = {
 };
 const svcName = (s) => (SERVICES[s] ? SERVICES[s][0] : s ? s[0].toUpperCase() + s.slice(1) : 'Other');
 const platformText = (g) => { const p = (g.platforms || []).filter((x) => x && x !== svcName(g.service)); return p.length ? ` · ${p.join(', ')}` : ''; };
+const servicesOf = (g) => g.services || [g.service];
 const svcColor = (s) => (SERVICES[s] ? `var(--series-${SERVICES[s][1]})` : 'var(--series-other)');
 const TIERS = ['Common', 'Uncommon', 'Rare', 'Very Rare', 'Ultra Rare'];
 const tierColor = (t) => `var(--seq-${TIERS.indexOf(t) + 1 || 1})`;
@@ -113,7 +114,7 @@ const STATUSES = {
 function filteredGames() {
   const q = fold(S.q.trim());
   return S.summary.games
-    .filter((g) => S.service === 'all' || g.service === S.service)
+    .filter((g) => S.service === 'all' || servicesOf(g).includes(S.service))
     .filter(STATUSES[S.status][1])
     .filter((g) => !q || fold(g.title).includes(q))
     .sort(SORTS[S.sort][1]);
@@ -121,7 +122,7 @@ function filteredGames() {
 
 function renderGames(view) {
   const counts = {};
-  S.summary.games.forEach((g) => (counts[g.service] = (counts[g.service] || 0) + 1));
+  S.summary.games.forEach((g) => servicesOf(g).forEach((sv) => (counts[sv] = (counts[sv] || 0) + 1)));
   const services = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
   const chip = (key, label, n, color) => h('button', {
     class: 'chip', 'aria-pressed': String(S.service === key),
@@ -165,9 +166,10 @@ function gameRow(g) {
       h('div', { class: 'title' }, g.title),
       h('div', { class: 'meta' }, h('span', { class: 'dot', style: `background:${svcColor(g.service)}` }),
         svcName(g.service) + platformText(g),
+        g.merged ? h('span', { class: 'badge', title: g.versions.map((v) => v.title).join('\n') }, `${g.versions.length} versions`) : null,
         done ? h('span', { class: 'badge good' }, '100%') : null)),
     h('div', { class: 'num' }, h('div', { class: 'big' }, hours(g.minutes)), h('div', { class: 'small' }, 'played')),
-    h('div', { class: 'progress hide-sm' }, g.total
+    h('div', { class: 'progress hide-sm', title: g.merged && g.bestVersion ? `Best version: ${g.bestVersion}` : null }, g.total
       ? [h('div', { class: `bar${done ? ' done' : ''}` }, h('i', { style: `width:${frac * 100}%` })),
          h('div', { class: 'small' }, h('span', {}, `${int(g.earned)} / ${int(g.total)}`), h('span', {}, pct(g.percent)))]
       : h('div', { class: 'small' }, 'No achievements')),
@@ -187,11 +189,14 @@ async function openGame(key) {
       h('div', { class: 'drawer-title' }, img(g.image, { loading: null }),
         h('div', {}, h('h2', {}, g.title),
           h('div', { class: 'meta' }, h('span', { class: 'dot', style: `background:${svcColor(g.service)}` }), svcName(g.service) + platformText(g),
+            g.merged ? h('span', { class: 'badge' }, `${g.versions.length} versions`) : null,
             safeUrl(g.awardsUrl) ? h('a', { href: g.awardsUrl, rel: 'noopener', style: 'margin-left:6px' }, 'View on Exophase') : null))),
       h('div', { class: 'mini-stats' },
-        h('span', {}, h('b', {}, hoursExact(g.minutes)), ' played'),
-        g.total ? h('span', {}, h('b', {}, `${int(g.earned)}/${int(g.total)}`), ` achievements (${pct(g.percent)})`) : null,
-        h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed))),
+        h('span', {}, h('b', {}, hoursExact(g.minutes)), g.merged ? ' played in total' : ' played'),
+        g.total ? h('span', {}, h('b', {}, `${int(g.earned)}/${int(g.total)}`),
+          g.merged ? ` in best version (${pct(g.percent)})` : ` achievements (${pct(g.percent)})`) : null,
+        g.merged && g.anyTotal ? h('span', {}, h('b', {}, `${int(g.anyEarned)}/${int(g.anyTotal)}`), ' in any version') : null,
+        g.firstPlayed ? h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed))) : null,
         h('span', {}, 'Last played ', h('b', {}, date(g.lastPlayed))),
         g.completed ? h('span', {}, 'Completed ', h('b', {}, date(g.completed))) : null)),
     body);
@@ -199,50 +204,87 @@ async function openGame(key) {
   document.body.style.overflow = 'hidden';
   close.focus();
 
-  if (!g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box' }, 'This game has no achievement set on Exophase.')); return; }
+  const versionsTable = g.merged ? h('table', { class: 'data versions' },
+    h('thead', {}, h('tr', {}, ['Version', 'Played', 'Achievements', 'Last played'].map((c, i) => h('th', { class: i ? 'r' : '' }, c)))),
+    h('tbody', {}, g.versions.map((v) => h('tr', {},
+      h('td', {}, h('span', { class: 'dot', style: `background:${svcColor(v.service)};margin-right:6px` }), v.title),
+      h('td', { class: 'r' }, hours(v.minutes)),
+      h('td', { class: 'r' }, v.total ? `${int(v.earned)}/${int(v.total)} (${pct(v.percent)})` : 'None'),
+      h('td', { class: 'r' }, date(v.lastPlayed)))))) : null;
+
+  if (!g.merged && !g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box' }, 'This game has no achievement set on Exophase.')); return; }
   let data;
   try { data = await getJSON(`data/games/${encodeURIComponent(key)}.json`); }
-  catch { body.replaceChildren(h('div', { class: 'note-box' }, 'No achievement data downloaded for this game yet.')); return; }
+  catch {
+    body.replaceChildren(...[versionsTable, h('div', { class: 'note-box' }, g.merged
+      ? 'None of these versions has achievements on Exophase.' : 'No achievement data downloaded for this game yet.')].filter(Boolean));
+    return;
+  }
   if (!drawer.isConnected) return;
 
-  const st = { show: 'all', q: '', reveal: false };
+  // sections: one per version for merged games (or one combined "any version" list), else just the game
+  const withAch = data.merged ? data.versions.filter((v) => v.achievements.length) : [];
+  const st = { show: 'all', q: '', reveal: false, view: 'versions' };
+  const sectionsFor = () => (!data.merged ? [{ title: null, achs: data.achievements }]
+    : st.view === 'any' && data.anyVersion ? [{ title: null, achs: data.anyVersion.achievements }]
+      : withAch.map((v) => ({ title: v.title, achs: v.achievements, earlyOnly: v.listSource === 'earned-only' })));
   const list = h('div');
-  const seg = (k, l) => h('button', { 'aria-pressed': String(st.show === k), onclick: (e) => {
-    st.show = k; e.target.parentNode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.target))); draw(); } }, l);
-  const achs = data.achievements;
-  const nEarned = achs.filter((a) => a.earned).length;
+  const filtersEl = h('div');
+  const segBtn = (key, val, label, after) => h('button', { 'aria-pressed': String(st[key] === val), onclick: (e) => {
+    st[key] = val; e.target.parentNode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.target)));
+    after ? after() : draw(); } }, label);
+
+  function drawFilters() {
+    const all = sectionsFor().flatMap((sec) => sec.achs);
+    const nEarned = all.filter((a) => a.earned).length;
+    filtersEl.replaceChildren(h('div', { class: 'filters' },
+      data.merged && data.anyVersion ? h('span', { class: 'seg', title: 'The versions have the same achievement list' },
+        segBtn('view', 'versions', 'By version', redraw), segBtn('view', 'any', 'Earned in any version', redraw)) : null,
+      h('span', { class: 'seg' }, segBtn('show', 'all', `All ${all.length}`), segBtn('show', 'earned', `Earned ${nEarned}`),
+        segBtn('show', 'locked', `Locked ${all.length - nEarned}`)),
+      h('input', { type: 'search', placeholder: 'Search achievements…', value: st.q, 'aria-label': 'Search achievements',
+        oninput: (e) => { st.q = e.target.value; draw(); } }),
+      all.some((a) => a.hidden && !a.earned) ? h('label', { class: 'chip' },
+        h('input', { type: 'checkbox', checked: st.reveal, onchange: (e) => { st.reveal = e.target.checked; draw(); } }), 'Show hidden descriptions') : null));
+  }
+  function redraw() { drawFilters(); draw(); }
+
   body.replaceChildren(...[
-    data.listSource === 'earned-only' ? h('div', { class: 'warn' },
+    versionsTable,
+    !data.merged && data.listSource === 'earned-only' ? h('div', { class: 'warn' },
       'Only earned achievements are available for this game. The full list (locked ones, descriptions, rarity) is fetched on a later sync.') : null,
-    h('div', { class: 'filters' },
-      h('span', { class: 'seg' }, seg('all', `All ${achs.length}`), seg('earned', `Earned ${nEarned}`), seg('locked', `Locked ${achs.length - nEarned}`)),
-      h('input', { type: 'search', placeholder: 'Search achievements…', 'aria-label': 'Search achievements', oninput: (e) => { st.q = e.target.value; draw(); } }),
-      achs.some((a) => a.hidden && !a.earned) ? h('label', { class: 'chip' },
-        h('input', { type: 'checkbox', onchange: (e) => { st.reveal = e.target.checked; draw(); } }), 'Show hidden descriptions') : null),
-    list].filter(Boolean));
+    filtersEl, list].filter(Boolean));
 
   function draw() {
     const q = fold(st.q.trim());
-    const rows = achs.filter((a) => (st.show === 'all' || (st.show === 'earned') === a.earned)
-      && (!q || fold(`${a.name} ${a.description}`).includes(q)));
-    const groups = new Map();
-    for (const a of rows) {
-      if (!groups.has(a.group || '')) groups.set(a.group || '', []);
-      groups.get(a.group || '').push(a);
-    }
     const out = [];
-    for (const [name, items] of groups) {
-      if (groups.size > 1 || name) {
-        const all = achs.filter((a) => (a.group || '') === name);
-        out.push(h('div', { class: 'group-h' }, h('span', {}, name || 'Base game'),
-          h('span', {}, `${all.filter((a) => a.earned).length}/${all.length}`)));
+    for (const sec of sectionsFor()) {
+      const rows = sec.achs.filter((a) => (st.show === 'all' || (st.show === 'earned') === a.earned)
+        && (!q || fold(`${a.name} ${a.description}`).includes(q)));
+      if (sec.title) {
+        out.push(h('h3', { class: 'version-h' }, h('span', {}, sec.title),
+          h('span', {}, `${sec.achs.filter((a) => a.earned).length}/${sec.achs.length}`)));
+        if (sec.earlyOnly) out.push(h('div', { class: 'warn' }, 'Only earned achievements are available for this version so far.'));
       }
-      items.sort((a, b) => (b.earned - a.earned) || (a.earned ? (b.earnedAt || '').localeCompare(a.earnedAt || '') : (b.rarity ?? 0) - (a.rarity ?? 0)));
-      out.push(...items.map((a) => achRow(a, st.reveal)));
+      const groups = new Map();
+      for (const a of rows) {
+        if (!groups.has(a.group || '')) groups.set(a.group || '', []);
+        groups.get(a.group || '').push(a);
+      }
+      for (const [name, items] of groups) {
+        if (groups.size > 1 || name) {
+          const all = sec.achs.filter((a) => (a.group || '') === name);
+          out.push(h('div', { class: 'group-h' }, h('span', {}, name || 'Base game'),
+            h('span', {}, `${all.filter((a) => a.earned).length}/${all.length}`)));
+        }
+        items.sort((a, b) => (b.earned - a.earned) || (a.earned ? (b.earnedAt || '').localeCompare(a.earnedAt || '') : (b.rarity ?? 0) - (a.rarity ?? 0)));
+        out.push(...items.map((a) => achRow(a, st.reveal)));
+      }
+      if (sec.title && !rows.length) out.push(h('div', { class: 'note-box' }, 'Nothing matches in this version.'));
     }
     list.replaceChildren(...(out.length ? out : [h('div', { class: 'note-box' }, 'Nothing matches.')]));
   }
-  draw();
+  redraw();
 }
 
 function achRow(a, reveal) {
@@ -255,7 +297,8 @@ function achRow(a, reveal) {
     h('div', { class: 'side' },
       a.rarity != null ? h('div', {}, h('b', {}, pct(a.rarity)), ' ', a.tier || '') : null,
       a.exp != null ? h('div', {}, `${int(Math.round(a.exp))} EXP`) : null,
-      a.earned ? h('div', { class: 'when' }, a.earnedAt ? date(a.earnedAt) : 'Earned') : null));
+      a.earned ? h('div', { class: 'when', title: a.earnedIn ? `Earned in: ${a.earnedIn.join(', ')}` : null }, a.earnedAt ? date(a.earnedAt) : 'Earned') : null,
+      a.earnedIn && a.earnedIn.length > 1 ? h('div', { title: a.earnedIn.join('\n') }, `in ${a.earnedIn.length} versions`) : null));
 }
 
 function closeDrawer(updateHash = true) {
@@ -312,7 +355,7 @@ async function renderStats(view) {
 
   const feed = (items, right) => h('ul', { class: 'feed' }, items.map((u) => h('li', {},
     img(u.icon),
-    h('div', { style: 'min-width:0' }, h('div', { class: 't' }, u.name), h('div', { class: 's' }, title(u.key))),
+    h('div', { style: 'min-width:0' }, h('div', { class: 't' }, u.name), h('div', { class: 's' }, u.version || title(u.key))),
     h('div', { class: 'r' }, right(u)))));
 
   view.replaceChildren(h('div', { class: 'grid2' },
@@ -369,11 +412,18 @@ async function renderHistory(view) {
     const cutoff = win ? new Date(new Date(latest.date) - win * 86400000).toISOString().slice(0, 10) : days[0].date;
     const base = [...days].reverse().find((d) => d.date <= cutoff) || days[0];
     const rows = [];
-    for (const [key, [min, earned]] of Object.entries(latest.games)) {
-      const [bMin, bEarned] = base.games[key] || [0, 0];
-      const dMin = (min || 0) - (bMin || 0), dEarned = earned - (bEarned || 0);
-      if (dMin > 0 || dEarned > 0 || !(key in base.games)) rows.push({ key, dMin, dEarned, isNew: !(key in base.games) });
+    const km = S.summary.keyMap || {};
+    const agg = new Map();
+    for (const [raw, [min, earned]] of Object.entries(latest.games)) {
+      const key = km[raw] || raw;
+      const [bMin, bEarned] = base.games[raw] || [0, 0];
+      const r = agg.get(key) || { key, dMin: 0, dEarned: 0, isNew: true };
+      r.dMin += (min || 0) - (bMin || 0);
+      r.dEarned += earned - (bEarned || 0);
+      if (raw in base.games) r.isNew = false;
+      agg.set(key, r);
     }
+    for (const r of agg.values()) if (r.dMin > 0 || r.dEarned > 0 || r.isNew) rows.push(r);
     rows.sort((a, b) => b.dMin - a.dMin || b.dEarned - a.dEarned);
     const tMin = rows.reduce((s, r) => s + Math.max(0, r.dMin), 0), tEarn = rows.reduce((s, r) => s + Math.max(0, r.dEarned), 0);
     changes.replaceChildren(
