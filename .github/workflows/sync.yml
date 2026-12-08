@@ -52,7 +52,7 @@ jobs:
 
       - name: Build site
         if: steps.check.outputs.has_data == 'true'
-        run: python -B -m tracker.build_site --out _site
+        run: python -B -m tracker.build_site --out _site --report "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-pages-artifact@v5
         if: steps.check.outputs.has_data == 'true'
