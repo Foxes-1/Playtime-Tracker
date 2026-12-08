@@ -25,7 +25,7 @@ Keeps a running copy of a gaming history (every game, playtime, and every achiev
 4. **Nintendo, if connected**:
    - downloads the play history: every Switch, Switch 2, 3DS and Wii U game, with days played;
    - downloads each Switch and Switch 2 game's day-by-day log: backfilled on the first run, then refreshed for games played since. (Nintendo's 3DS and Wii U records stop in 2020.)
-5. **Steam Replay, when a finished year since 2022 is missing**: downloads Steam's Year in Review, which gives playtime per game per month. It needs a Steam sign-in in the browser, and only keeps games the Steam sync lists.
+5. **Steam Replay, when a finished year since 2022 is missing**: reads Steam's Year in Review from Steam's store pages, which gives playtime per game per month. The script does this whenever a Steam store page is open while signed in, or on **Fetch Steam Replay now**, which opens one. It only keeps games the Steam sync lists, and only for the Steam account in `config.json`.
 6. **Commits**:
    - `data/games.json` and the changed `data/achievements/<key>.json` files;
    - `data/history.json` (one snapshot per day);
