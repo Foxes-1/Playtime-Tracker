@@ -1,0 +1,487 @@
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from .merges import base_title, norm, slug
+from .sync import read_json
+
+FULL_LISTS = ("page", "import")
+ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity", "tier", "points", "type",
+              "url", "icon", "earned", "earnedAt")
+SWITCH_FAMILY = {"Switch", "Switch 2"}
+_EDITION = re.compile(r"\s*[-–—:]?\s*nintendo switch 2 edition\s*$", re.I)
+
+
+def nbase(title: str) -> str:
+    return norm(base_title(_EDITION.sub("", title or "")))
+
+
+def store_key(title: str) -> str:
+    """Nintendo record identity: only the 'Nintendo Switch 2 Edition' suffix is dropped, because those records
+    already combine Switch + Switch 2 play. Other editions (e.g. a separate Definitive Edition) stay separate."""
+    return re.sub(r"[^a-z0-9]+", "", norm(_EDITION.sub("", title or "")))
+
+
+def name_key(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", norm(s))
+
+
+def _day(iso: str | None) -> str | None:
+    return iso[:10] if iso else None
+
+
+def _month(d: str) -> str:
+    return d[:7]
+
+
+def _min(*vals):
+    vals = [v for v in vals if v]
+    return min(vals) if vals else None
+
+
+def _max(*vals):
+    vals = [v for v in vals if v]
+    return max(vals) if vals else None
+
+
+# ----------------------------------------------------------------------------- loading
+def load(data_dir: Path) -> dict:
+    j = lambda *p: read_json(data_dir.joinpath(*p))
+    src = {
+        "exophase": j("games.json") or {"games": []},
+        "exo_history": j("history.json") or {"days": []},
+        "steam_owned": j("steam", "owned.json"),
+        "steam_history": j("steam", "history.json") or {"days": []},
+        "replay": j("steam", "replay.json"),
+        "ns_titles": j("nintendo", "titles.json"),
+        "ns_daily": j("nintendo", "daily.json") or {"days": {}, "covered": []},
+        "exo_ach": {}, "steam_ach": {},
+    }
+    for g in src["exophase"]["games"]:
+        c = j("achievements", f"{g['key']}.json")
+        if c and c.get("achievements"):
+            src["exo_ach"][g["key"]] = c
+    if src["steam_owned"]:
+        for g in src["steam_owned"]["games"]:
+            c = j("steam", "achievements", f"{g['appid']}.json")
+            if c and c.get("achievements"):
+                src["steam_ach"][g["appid"]] = c
+    return src
+
+
+# ----------------------------------------------------------------------------- achievements
+def tier_thresholds(exo_ach: dict) -> list[tuple[float, str]]:
+    """Learn Exophase's rarity-tier cut-offs from your own data (lowest % seen in each tier)."""
+    lows: dict[str, float] = {}
+    for c in exo_ach.values():
+        for a in c["achievements"]:
+            if a.get("tier") and a.get("rarity") is not None:
+                lows[a["tier"]] = min(lows.get(a["tier"], 101), a["rarity"])
+    return sorted(((v, k) for k, v in lows.items()), reverse=True)
+
+
+def estimate_tier(pct, thresholds) -> str:
+    if pct is None or not thresholds:
+        return ""
+    for low, tier in thresholds:
+        if pct >= low:
+            return tier
+    return thresholds[-1][1]
+
+
+def merge_achievements(exo: list | None, steam: list | None, thresholds) -> tuple[list, str]:
+    """Exophase list (groups, tiers, descriptions) with Steam's unlock state and exact times laid over it."""
+    exo = [{k: a.get(k) for k in ACH_FIELDS} for a in exo or []]
+    if not steam:
+        return exo, "exophase"
+    by_name = {}
+    for s in steam:
+        by_name.setdefault(name_key(s["name"]), s)
+    used = set()
+    for a in exo:
+        s = by_name.get(name_key(a["name"]))
+        if s and id(s) not in used:
+            used.add(id(s))
+            a["earned"] = s["earned"]
+            a["earnedAt"] = s["earnedAt"] or (a["earnedAt"] if s["earned"] else None)
+            if not a.get("description") and s.get("description"):
+                a["description"] = s["description"]
+    extra = [s for s in steam if id(s) not in used]
+    for s in extra:  # on Steam but not on Exophase's page (or no Exophase list at all)
+        exo.append({"id": s["api"], "order": None, "name": s["name"], "description": s.get("description") or "",
+                    "group": "", "hidden": s.get("hidden", False), "rarity": s.get("rarity"),
+                    "tier": estimate_tier(s.get("rarity"), thresholds), "tierEstimated": True, "points": None, "type": "",
+                    "url": "", "icon": s.get("icon") or "", "earned": s["earned"], "earnedAt": s.get("earnedAt")})
+    return exo, ("exophase+steam" if len(extra) < len(exo) else "steam")
+
+
+# ----------------------------------------------------------------------------- playtime history
+def snapshot_deltas(days: list[dict], keys) -> list[tuple[str, float]]:
+    """Daily snapshot totals -> (date, minutes added since the previous snapshot)."""
+    keys = list(keys)
+    out, prev = [], None
+    for d in days:
+        vals = [d["games"].get(k) for k in keys]
+        vals = [v[0] if isinstance(v, list) else v for v in vals]
+        if all(v is None for v in vals):
+            continue
+        total = sum(v or 0 for v in vals)
+        if prev is not None and total > prev:
+            out.append((d["date"], total - prev))
+        prev = total
+    return out
+
+
+def _in(ranges, d):
+    return any(a <= d <= b for a, b in ranges)
+
+
+# ----------------------------------------------------------------------------- the combine itself
+def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[dict], dict]:
+    today = today or datetime.now(timezone.utc).date()
+    notes: dict[str, list] = {"steamOnly": [], "steamUnmatched": [], "nintendoStoreOnly": [],
+                              "nintendoHidden": (src["ns_titles"] or {}).get("hiddenCount", 0)}
+    thresholds = tier_thresholds(src["exo_ach"])
+    steam_cfg = config.get("steam") or {}
+    exclude = set(steam_cfg.get("exclude") or [])
+    links = {norm(k): int(v) for k, v in (steam_cfg.get("links") or {}).items()}
+
+    # coverage windows
+    replay = src["replay"] or {}
+    replay_cov = [(c["from"], c["to"]) for c in (replay.get("coverage") or {}).values()]
+    sdays = src["steam_history"]["days"]
+    steam_cov = [(sdays[0]["date"], sdays[-1]["date"])] if sdays else []
+    edays = src["exo_history"]["days"]
+    exo_cov = [(edays[0]["date"], edays[-1]["date"])] if edays else []
+    ns_cov = [tuple(r) for r in src["ns_daily"].get("covered") or []]
+    ns_complete = src["ns_daily"].get("complete") or {}  # titleId -> per-game history complete up to this date
+
+    # ---- Steam index
+    owned = {g["appid"]: g for g in (src["steam_owned"] or {}).get("games", []) if g["appid"] not in exclude}
+    names = {int(a): n for a, n in (replay.get("names") or {}).items()}
+    names.update({a: g["name"] for a, g in owned.items()})
+    by_title: dict[str, list[int]] = defaultdict(list)
+    by_base: dict[str, list[int]] = defaultdict(list)
+    for app, n in names.items():
+        if app in exclude:
+            continue
+        by_title[norm(n)].append(app)
+        by_base[nbase(n)].append(app)
+
+    def steam_app_for(title: str) -> int | None:
+        t = norm(title)
+        if t in links:
+            return links[t]
+        hits = by_title.get(t) or (by_base.get(nbase(title)) if len(by_base.get(nbase(title), [])) == 1 else None)
+        return hits[0] if hits and len(hits) == 1 else None
+
+    # ---- Nintendo Store groups
+    groups: dict[tuple, dict] = {}
+    title_to_group: dict[str, tuple] = {}
+    for t in (src["ns_titles"] or {}).get("titles", []):
+        fam = "switch" if t["platform"] in SWITCH_FAMILY else t["platform"]
+        k = (fam, store_key(t["name"]))
+        g = groups.setdefault(k, {"titles": [], "family": fam})
+        g["titles"].append(t)
+        title_to_group[t["titleId"]] = k
+    for k, g in groups.items():
+        ts = g["titles"]
+        mins = [t["minutes"] or 0 for t in ts]
+        # Switch records can already combine Switch + Switch 2 Edition play: never add them up
+        g["minutes"] = max(mins) if g["family"] == "switch" else sum(mins)
+        g["days"] = max(t["days"] or 0 for t in ts) if g["family"] == "switch" else sum(t["days"] or 0 for t in ts)
+        g["firstPlayed"] = _min(*[t["firstPlayed"] for t in ts])
+        g["lastPlayed"] = _max(*[t["lastPlayed"] for t in ts])
+        g["platforms"] = sorted({t["platform"] for t in ts}, key=["Switch", "Switch 2", "3DS", "Wii U"].index)
+        g["name"] = min((_EDITION.sub("", t["name"]).strip() for t in ts), key=len)
+        g["image"] = ts[0].get("image") or ""
+        g["titleIds"] = [t["titleId"] for t in ts]
+        g["matched"] = False
+    per_day: dict[tuple, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    names_daily = src["ns_daily"].get("names") or {}
+    for d, entries in (src["ns_daily"].get("days") or {}).items():
+        for tid, mins in entries.items():
+            k = title_to_group.get(tid)
+            if not k:
+                n = names_daily.get(tid, "")
+                k = next((gk for gk in groups if gk[1] == store_key(n)), None)
+            if k:
+                per_day[k][d].append(mins)
+    ns_daily_by_group: dict[tuple, list] = {
+        # a Switch record and its Switch 2 Edition record can both log the same play: take the larger, never add
+        k: [(d, max(v) if k[0] == "switch" else sum(v)) for d, v in sorted(days.items())] for k, days in per_day.items()}
+
+    games: list[dict] = []
+    used_apps: set[int] = set()
+
+    def series_for(exo_keys=(), app=None, ns_group=None) -> dict:
+        events = []  # (date-or-month, minutes, source, exact)
+        if app is not None:
+            for month, (mins, est) in ((replay.get("monthly") or {}).get(str(app)) or {}).items():
+                events.append((month, mins, "Steam Replay", not est))
+            for d, m in snapshot_deltas(sdays, [str(app)]):
+                if not _in(replay_cov, d):
+                    events.append((d, m, "Steam", True))
+        group_cov = list(ns_cov)
+        if ns_group is not None:
+            grp = groups[ns_group]
+            ends = [ns_complete[t] for t in grp["titleIds"] if t in ns_complete]
+            if ends and grp.get("firstPlayed"):
+                group_cov.append((grp["firstPlayed"][:10], min(ends)))  # every day this game was played is in the log
+            for d, m in ns_daily_by_group.get(ns_group, []):
+                events.append((d, m, "Nintendo", True))
+        if exo_keys:
+            for d, m in snapshot_deltas(edays, exo_keys):
+                if app is not None and (_in(replay_cov, d) or _in(steam_cov, d)):
+                    continue
+                if ns_group is not None and _in(group_cov, d):
+                    continue
+                events.append((d, m, "Exophase", True))
+        cov = list(exo_cov) if exo_keys else []
+        if app is not None:
+            cov += replay_cov + steam_cov
+        if ns_group is not None:
+            cov += group_cov
+        return {"events": events, "coverage": cov}
+
+    # ---- Exophase games, enriched
+    for g in src["exophase"]["games"]:
+        row = {k: g.get(k) for k in ("key", "gameId", "title", "service", "platforms", "status", "percent", "earned", "total",
+                                     "minutes", "firstPlayed", "lastPlayed", "lastUnlock", "completed", "image", "awardsUrl")}
+        row["sources"] = ["Exophase"]
+        row["playedDays"] = None
+        cache = src["exo_ach"].get(g["key"])
+        exo_list = cache["achievements"] if cache else None
+        row["listSource"] = cache.get("listSource") if cache else None
+        steam_list = None
+        app = None
+        ns_group = None
+        if g["service"] == "steam":
+            app = steam_app_for(g["title"])
+            if app is None:
+                if owned:  # only worth reporting once the Steam sync is running
+                    notes["steamUnmatched"].append(g["title"])
+            else:
+                used_apps.add(app)
+                row["appid"] = app
+                if app in owned:
+                    o = owned[app]
+                    row["minutes"] = o["minutes"]
+                    row["lastPlayed"] = _max(o["lastPlayed"], row["lastPlayed"]) if o["lastPlayed"] else row["lastPlayed"]
+                    row["sources"].append("Steam")
+                fp = (replay.get("firstPlayed") or {}).get(str(app))
+                row["firstPlayed"] = _min(row["firstPlayed"], fp)
+                if (replay.get("monthly") or {}).get(str(app)):
+                    row["sources"].append("Steam Replay")
+                sc = src["steam_ach"].get(app)
+                steam_list = sc["achievements"] if sc else None
+        elif g["service"] == "nintendo":
+            k = ("switch", store_key(g["title"]))
+            if k in groups:
+                ns_group = k
+                grp = groups[k]
+                grp["matched"] = True
+                row["firstPlayed"] = _min(row["firstPlayed"], grp["firstPlayed"])
+                row["lastPlayed"] = _max(row["lastPlayed"], grp["lastPlayed"])
+                row["platforms"] = sorted(set(row["platforms"] or []) | set(grp["platforms"]),
+                                          key=lambda p: ["Switch", "Switch 2"].index(p) if p in ("Switch", "Switch 2") else 9)
+                row["playedDays"] = grp["days"] or None
+                row["sources"].append("Nintendo")
+                if not row["image"]:
+                    row["image"] = grp["image"]
+        achs, how = merge_achievements(exo_list, steam_list, thresholds)
+        if steam_list and not exo_list:
+            row["listSource"] = "steam"
+        if achs:
+            row["earned"] = sum(1 for a in achs if a["earned"])
+            row["total"] = max(row["total"] or 0, len(achs))
+            row["percent"] = round(100 * row["earned"] / row["total"], 2) if row["total"] else 0
+            if row["total"] and row["earned"] >= row["total"]:
+                row["status"] = "complete"
+            dates = [a["earnedAt"] for a in achs if a["earned"] and a.get("earnedAt")]
+            row["lastUnlock"] = _max(row["lastUnlock"], *dates)
+        row["_ach"] = achs
+        row["_series"] = series_for([g["key"]], app, ns_group)
+        games.append(row)
+
+    # ---- Steam games Exophase doesn't list
+    for app, o in owned.items():
+        if app in used_apps:
+            continue
+        sc = src["steam_ach"].get(app)
+        achs, _ = merge_achievements(None, sc["achievements"] if sc else None, thresholds)
+        earned = sum(1 for a in achs if a["earned"])
+        row = {"key": f"steam-{app}", "title": o["name"], "service": "steam", "platforms": ["Steam"],
+               "status": "complete" if achs and earned == len(achs) else "partial",
+               "percent": round(100 * earned / len(achs), 2) if achs else 0, "earned": earned, "total": len(achs),
+               "minutes": o["minutes"], "firstPlayed": (replay.get("firstPlayed") or {}).get(str(app)),
+               "lastPlayed": o["lastPlayed"], "lastUnlock": _max(*[a["earnedAt"] for a in achs if a["earned"]]),
+               "completed": None, "image": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{app}/header.jpg",
+               "awardsUrl": "", "listSource": "steam" if achs else None, "sources": ["Steam"], "appid": app,
+               "playedDays": None, "_ach": achs, "_series": series_for((), app, None)}
+        notes["steamOnly"].append(o["name"])
+        games.append(row)
+
+    # ---- Nintendo Store titles Exophase doesn't list (3DS, Wii U, and some Switch titles)
+    for k, grp in groups.items():
+        if grp["matched"]:
+            continue
+        row = {"key": f"ns-{k[0].lower().replace(' ', '')}-{slug(grp['name'])}", "title": grp["name"], "service": "nintendo",
+               "platforms": grp["platforms"], "status": "partial", "percent": 0, "earned": 0, "total": 0,
+               "minutes": grp["minutes"], "firstPlayed": grp["firstPlayed"], "lastPlayed": grp["lastPlayed"],
+               "lastUnlock": None, "completed": None, "image": grp["image"], "awardsUrl": "", "listSource": None,
+               "sources": ["Nintendo"], "playedDays": grp["days"] or None,
+               "datePrecision": "day" if k[0] in ("3DS", "Wii U") else None,
+               "_ach": [], "_series": series_for((), None, k)}
+        notes["nintendoStoreOnly"].append(f"{grp['name']} ({', '.join(grp['platforms'])})")
+        games.append(row)
+
+    return games, notes
+
+
+# ----------------------------------------------------------------------------- monthly view
+def monthly(series_list: list[dict], first_played: str | None, today: date) -> list:
+    """Events from one or more games -> [[YYYY-MM, minutes or None (no data), flags]] from the first month to now."""
+    by_month: dict[str, float] = defaultdict(float)
+    sources: dict[str, set] = defaultdict(set)
+    estimated: set[str] = set()
+    cov_months: set[str] = set()
+    for s in series_list:
+        for when, mins, src, exact in s["events"]:
+            m = _month(when)
+            by_month[m] += mins
+            sources[m].add(src)
+            if not exact:
+                estimated.add(m)
+        for a, b in s["coverage"]:
+            d = date.fromisoformat(a)
+            end = min(date.fromisoformat(b), today)
+            while d <= end:
+                cov_months.add(d.strftime("%Y-%m"))
+                d = (d.replace(day=1) + timedelta(days=32)).replace(day=1)
+    data_months = sorted(m for m, v in by_month.items() if v > 0)
+    if not data_months:
+        return []
+    start = data_months[0]
+    if first_played and first_played[:7] < start and first_played[:7] in cov_months:
+        start = first_played[:7]  # first played inside a covered period: show the quiet months too
+    out = []
+    y, m = map(int, start.split("-"))
+    end = today.strftime("%Y-%m")
+    while f"{y:04d}-{m:02d}" <= end:
+        key = f"{y:04d}-{m:02d}"
+        if key in by_month:
+            out.append([key, round(by_month[key], 1), {"src": sorted(sources[key]), "est": key in estimated}])
+        elif key in cov_months:
+            out.append([key, 0, {}])
+        else:
+            out.append([key, None, {}])
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    return out
+
+
+def recent(series_list: list[dict], today: date) -> dict:
+    """Day-level play in the last 7/30 days. Only counts days that daily tracking actually covers: windows reaching
+    back before the unbroken run of tracked days are marked partial ("since tracking began")."""
+    days = [(w, m) for s in series_list for (w, m, src, ex) in s["events"] if len(w) == 10]
+    covered: set[str] = set()
+    for s in series_list:
+        for a, b in s["coverage"]:
+            if a.endswith("-01-01") and b.endswith("-12-14"):
+                continue  # Steam Replay: monthly, not daily
+            d, end = date.fromisoformat(a), min(date.fromisoformat(b), today)
+            while d <= end:
+                covered.add(d.isoformat())
+                d += timedelta(days=1)
+    if not covered:
+        return {}
+    ref = date.fromisoformat(max(covered))
+    start = ref
+    while (start - timedelta(days=1)).isoformat() in covered:
+        start -= timedelta(days=1)
+
+    def window(n):
+        first = ref - timedelta(days=n - 1)
+        partial = start > first
+        lo = max(first, start).isoformat()
+        sel = [(w, m) for w, m in days if lo <= w <= ref.isoformat()]
+        return {"minutes": round(sum(m for _, m in sel), 1), "days": len({w for w, _ in sel}), "partial": partial}
+
+    last = max(days) if days else None
+    return {"since": start.isoformat(), "through": ref.isoformat(), "d7": window(7), "d30": window(30),
+            "last": {"date": last[0], "minutes": round(sum(m for w, m in days if w == last[0]), 1)} if last else None}
+
+
+def _event_day(when: str) -> str:
+    """Monthly totals sit on the last day of their month (Steam Replay's December stops on the 14th)."""
+    if len(when) == 10:
+        return when
+    y, m = map(int, when.split("-"))
+    if m == 12:
+        return f"{y}-12-14"
+    return ((date(y, m, 1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)).isoformat()
+
+
+def cumulative(series_list: list[dict], total, first_played: str | None, today: date) -> dict | None:
+    """Running total of playtime since tracking began.
+
+    The line starts where tracking starts (Steam Replay: Jan 2022; Nintendo's per-game logs: ~Mar 2025; otherwise the
+    first daily sync), or on the first-played date if that's later. Its starting value is the current total minus
+    everything tracked since then, i.e. the playtime you already had by that point. Stretches no source covers are
+    returned as gaps: the line is flat there because nothing was measured, not because nothing was played."""
+    cov = sorted((a, b) for s in series_list for a, b in s["coverage"])
+    if not cov or not total:
+        return None
+    start = cov[0][0]
+    fp = first_played[:10] if first_played else None
+    if fp and fp > start:
+        start = fp
+    if start > today.isoformat():
+        return None
+    # each event rises over its own period: a month across that month, a day across that day; flat in between
+    by_end: dict[str, list] = {}
+    for s in series_list:
+        for when, mins, _src, _ex in s["events"]:
+            d = _event_day(when)
+            if not (start <= d <= today.isoformat()):
+                continue
+            ramp = when + "-01" if len(when) == 7 else (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+            e = by_end.setdefault(d, [0.0, ramp])
+            e[0] += mins
+            e[1] = min(e[1], ramp)
+    tracked = sum(v[0] for v in by_end.values())
+    base = total - tracked
+    run = max(base, 0)
+    points = [[start, round(run, 1)]]
+    for d in sorted(by_end):
+        mins, ramp = by_end[d]
+        ramp = max(ramp, points[-1][0])
+        if ramp > points[-1][0]:
+            points.append([ramp, round(run, 1)])
+        run += mins
+        if d == points[-1][0]:
+            points[-1][1] = round(run, 1)
+        else:
+            points.append([d, round(run, 1)])
+    if points[-1][0] < today.isoformat():
+        points.append([today.isoformat(), round(max(run, total), 1)])
+    # uncovered stretches inside the chart (3+ days)
+    gaps, cursor = [], date.fromisoformat(start)
+    end = today
+    for a, b in cov:
+        a_d, b_d = date.fromisoformat(a), min(date.fromisoformat(b), today)
+        if b_d < cursor:
+            continue
+        if a_d > cursor and (a_d - cursor).days >= 3:
+            gaps.append([cursor.isoformat(), (a_d - timedelta(days=1)).isoformat()])
+        cursor = max(cursor, b_d + timedelta(days=1))
+    if cursor <= end and (end - cursor).days >= 2:
+        gaps.append([cursor.isoformat(), end.isoformat()])
+    return {"start": start, "base": round(max(base, 0), 1), "tracked": round(tracked, 1), "total": total,
+            "before": base > 0.5, "points": points, "gaps": gaps,
+            "clamped": base < 0}

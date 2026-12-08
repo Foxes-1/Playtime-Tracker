@@ -10,6 +10,9 @@ import shutil
 import sys
 from pathlib import Path
 
+from datetime import date, datetime, timezone
+
+from . import combine as cb
 from . import merges as mg
 from .sync import ROOT, read_json, write_json
 
@@ -20,11 +23,13 @@ ACH_FIELDS = ("id", "order", "name", "description", "group", "hidden", "rarity",
               "url", "icon", "earned", "earnedAt")
 
 
-def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "site", merges_file: Path | None = None) -> dict:
+def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "site", merges_file: Path | None = None,
+          config_file: Path | None = None, today: date | None = None) -> dict:
     games_doc = read_json(data_dir / "games.json")
     if not games_doc or not games_doc.get("games"):
-        raise SystemExit("data/games.json is missing or empty — run `python -m tracker.sync` first.")
-    config = read_json(ROOT / "config.json", {}) or {}
+        raise SystemExit("data/games.json is missing or empty — run the sync first.")
+    config = read_json(config_file or ROOT / "config.json", {}) or {}
+    today = today or datetime.now(timezone.utc).date()
 
     if out.exists() and any(out.iterdir()):
         if not (out / MARKER).exists():
@@ -35,63 +40,93 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
     (out / MARKER).write_text("built by tracker.build_site\n")
     (out / ".nojekyll").write_text("")
 
-    raw_games = games_doc["games"]
-    achievements_by_key = {}
-    for g in raw_games:
-        cache = read_json(data_dir / "achievements" / f"{g['key']}.json")
-        if cache and cache.get("achievements"):
-            achievements_by_key[g["key"]] = (cache.get("listSource"),
-                                             [{k: a.get(k) for k in ACH_FIELDS} for a in cache["achievements"]])
+    # every source -> one row per game (Exophase + Steam API + Steam Replay + Nintendo Store)
+    rows, combine_notes = cb.combine(cb.load(data_dir), config, today)
 
-    # merges: several Exophase records shown as one game (dashboard only; data and exports stay raw)
+    # merges: several rows shown as one game
     try:
-        groups, notes = mg.resolve(mg.load(ROOT / "merges.json" if merges_file is None else merges_file), raw_games)
+        groups, notes = mg.resolve(mg.load(ROOT / "merges.json" if merges_file is None else merges_file), rows)
     except mg.MergeError as e:
         raise SystemExit(f"merges.json: {e}")
     in_group = {v["key"]: grp for grp in groups for v in grp["versions"]}
-    suggestions = mg.suggest(raw_games, set(in_group))
+    suggestions = mg.suggest(rows, set(in_group))
+    lists = {r["key"]: (r.get("listSource"), r["_ach"]) for r in rows}
+    by_key = {r["key"]: r for r in rows}
 
-    games, unlocks, key_map = [], [], {}
-    done_groups = set()
-    for g in raw_games:
-        grp = in_group.get(g["key"])
+    games, unlocks, key_map, done = [], [], {}, set()
+    for r in rows:
+        grp = in_group.get(r["key"])
         if grp:
-            key_map[g["key"]] = grp["key"]
-            if grp["key"] in done_groups:
+            key_map[r["key"]] = grp["key"]
+            if grp["key"] in done:
                 continue
-            done_groups.add(grp["key"])
-            row, detail = mg.merged_row(grp, achievements_by_key)
+            done.add(grp["key"])
+            row, detail = mg.merged_row(grp, lists)
+            series = [by_key[v["key"]]["_series"] for v in grp["versions"]]
+            detail["monthly"] = cb.monthly(series, row["firstPlayed"], today)
+            detail["recent"] = cb.recent(series, today)
+            detail["cumulative"] = cb.cumulative(series, row["minutes"], row["firstPlayed"], today)
             games.append(row)
             write_json(out / "data" / "games" / f"{grp['key']}.json", detail, compact=True)
             for v in detail["versions"]:
-                for a in v["achievements"]:
-                    if a["earned"]:
-                        unlocks.append(_unlock(grp["key"], a, v["title"]))
+                unlocks.extend(_unlock(grp["key"], a, v["title"]) for a in v["achievements"] if a["earned"])
             continue
-        source, achs = achievements_by_key.get(g["key"], (None, []))
-        row = {k: g.get(k) for k in GAME_FIELDS}
-        row["listSource"] = source
+        row = {k: v for k, v in r.items() if not k.startswith("_")}
         games.append(row)
-        if not achs:
-            continue
-        write_json(out / "data" / "games" / f"{g['key']}.json",
-                   {"key": g["key"], "listSource": source, "achievements": achs}, compact=True)
-        unlocks.extend(_unlock(g["key"], a) for a in achs if a["earned"])
+        write_json(out / "data" / "games" / f"{r['key']}.json", {
+            "key": r["key"], "listSource": r.get("listSource"), "achievements": r["_ach"],
+            "monthly": cb.monthly([r["_series"]], r["firstPlayed"], today), "recent": cb.recent([r["_series"]], today),
+            "cumulative": cb.cumulative([r["_series"]], r["minutes"], r["firstPlayed"], today),
+        }, compact=True)
+        unlocks.extend(_unlock(r["key"], a) for a in r["_ach"] if a["earned"])
     unlocks.sort(key=lambda u: u["at"] or "", reverse=True)
 
-    exports = write_exports(out, games_doc, config, achievements_by_key, groups)
+    # monthly playtime across everything, split by service
+    by_service: dict[str, list] = {}
+    for r in rows:
+        by_service.setdefault(r["service"] if r["service"] in ("steam", "nintendo") else "other", []).append(r["_series"])
+    overall = {}
+    for svc, series in by_service.items():
+        for month, mins, flags in cb.monthly(series, None, today):
+            m = overall.setdefault(month, {"total": None, "services": {}, "est": False})
+            m["services"][svc] = None if mins is None else round(mins, 1)  # None = no data for that service
+            if mins is not None:
+                m["total"] = (m["total"] or 0) + mins
+            m["est"] = m["est"] or bool(flags.get("est"))
+    first = min(overall) if overall else None
+    for v in overall.values():  # a service whose data starts later counts as "no data" before then
+        for svc in by_service:
+            v["services"].setdefault(svc, None)
+    monthly_doc = [[k, None if v["total"] is None else round(v["total"], 1), v["services"], v["est"]]
+                   for k, v in sorted(overall.items())]
 
-    # totals: achievement/EXP/playtime numbers stay as Exophase counts them; game counts treat a merge as one game
-    totals = {k: v for k, v in (games_doc.get("totals") or {}).items() if k != "exp"}
+    exports = write_exports(out, games_doc, config, rows, groups, today)
+
+    # totals: achievements and playtime count every record; game counts treat a merge as one game
     with_sets = [g for g in games if (g.get("total") or 0) > 0]
-    totals.update({
+    known = [r["minutes"] for r in rows if r.get("minutes")]
+    by_svc_tot: dict[str, dict] = {}
+    for r in rows:
+        t = by_svc_tot.setdefault(r["service"] or "other", {"games": 0, "minutes": 0, "earned": 0, "total": 0})
+        t["games"] += 1
+        t["minutes"] += r.get("minutes") or 0
+        t["earned"] += r.get("earned") or 0
+        t["total"] += r.get("total") or 0
+    totals = {
         "games": len(games),
         "gamesWithAchievements": len(with_sets),
         "completed": sum(1 for g in games if g.get("status") == "complete"),
+        "earned": sum(r.get("earned") or 0 for r in rows),
+        "possible": sum(r.get("total") or 0 for r in rows),
+        "minutes": sum(known),
+        "unknownPlaytime": len(rows) - len(known),
         "averageCompletion": round(sum(g.get("percent") or 0 for g in with_sets) / len(with_sets), 2) if with_sets else 0,
-        "mergedVersions": sum(len(grp["versions"]) for grp in groups),
+        "byService": by_svc_tot,
         "mergedGames": len(groups),
-    })
+        "mergedVersions": sum(len(grp["versions"]) for grp in groups),
+    }
+    steam_owned = read_json(data_dir / "steam" / "owned.json") or {}
+    ns_titles = read_json(data_dir / "nintendo" / "titles.json") or {}
     summary = {
         "exports": exports,
         "username": config.get("username") or "",
@@ -99,17 +134,20 @@ def build(out: Path, data_dir: Path = ROOT / "data", site_dir: Path = ROOT / "si
         "playerId": games_doc.get("playerId"),
         "generatedAt": games_doc.get("generatedAt"),
         "retrievedAt": games_doc.get("retrievedAt"),
+        "sourcesUpdated": {"exophase": games_doc.get("retrievedAt"), "steam": steam_owned.get("retrievedAt"),
+                           "nintendo": ns_titles.get("retrievedAt")},
         "totals": totals,
         "keyMap": key_map,
         "games": games,
     }
     write_json(out / "data" / "summary.json", summary, compact=True)
     write_json(out / "data" / "unlocks.json", unlocks, compact=True)
+    write_json(out / "data" / "monthly.json", monthly_doc, compact=True)
     write_json(out / "data" / "history.json", read_json(data_dir / "history.json", {"version": 1, "days": []}),
                compact=True)
     report = {"merged": [{"title": grp["title"], "versions": [v["title"] for v in grp["versions"]],
                           "artwork": grp["artwork"]["title"]} for grp in groups],
-              "notes": notes, "suggestions": suggestions}
+              "notes": notes, "suggestions": suggestions, "sources": combine_notes}
     return {"games": len(games), "unlocks": len(unlocks), "report": report}
 
 
@@ -131,6 +169,20 @@ def write_report(path: Path, report: dict) -> None:
         lines.append("None yet.")
     if report["notes"]:
         lines += ["", "**Notes**", ""] + [f"- {n}" for n in report["notes"]]
+    src = report.get("sources") or {}
+    lines += ["", "## Sources", ""]
+    if src.get("steamOnly"):
+        lines.append(f"- Steam games not on Exophase, added from Steam ({len(src['steamOnly'])}): {', '.join(src['steamOnly'][:40])}")
+    if src.get("nintendoStoreOnly"):
+        lines.append(f"- Nintendo games not on Exophase, added from Nintendo's play history ({len(src['nintendoStoreOnly'])}): "
+                     f"{', '.join(src['nintendoStoreOnly'][:60])}")
+    if src.get("nintendoHidden"):
+        lines.append(f"- {src['nintendoHidden']} titles you hid in Nintendo's app are left out")
+    if src.get("steamUnmatched"):
+        lines.append(f"- Exophase Steam games with no matching Steam app ({len(src['steamUnmatched'])}); add "
+                     f"`\"steam\": {{\"links\": {{\"Title\": appid}}}}` to config.json to link one: "
+                     f"{', '.join(src['steamUnmatched'][:40])}")
+
     if report["suggestions"]:
         lines += ["", "### Possible merges", "",
                   "These look like versions of the same game. To merge them, add any of these to `merges.json`:", "", "```json"]
@@ -141,8 +193,8 @@ def write_report(path: Path, report: dict) -> None:
 
 
 GAME_CSV = ["title", "service", "platforms", "status", "percent", "earned", "total", "hours", "minutes",
-            "firstPlayed", "lastPlayed", "lastUnlock", "completed", "gameId", "servicePlayerId", "awardsUrl", "image"]
-ACH_CSV = ["game", "service", "gameId", "order", "name", "description", "group", "hidden", "earned", "earnedAt",
+            "playedDays", "firstPlayed", "lastPlayed", "lastUnlock", "completed", "sources", "appid", "key", "awardsUrl", "image"]
+ACH_CSV = ["game", "service", "order", "name", "description", "group", "hidden", "earned", "earnedAt",
            "rarity", "tier", "points", "type", "id", "url", "icon"]
 
 
@@ -162,26 +214,23 @@ def bust_cache(out: Path) -> None:
                    encoding="utf-8")
 
 
-def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key: dict, groups: list | None = None) -> dict:
-    """Downloadable copies of everything: one full JSON plus games/achievements CSVs."""
+def write_exports(out: Path, games_doc: dict, config: dict, rows: list[dict], groups: list | None, today: date) -> dict:
+    """Downloadable copies of everything: one full JSON plus games/achievements CSVs (one entry per record)."""
     username = config.get("username") or "profile"
-    day = (games_doc.get("retrievedAt") or games_doc.get("generatedAt") or "")[:10]
+    day = today.isoformat()
     base = f"exophase_{''.join(c for c in username if c.isalnum() or c in '-_') or 'profile'}_{day}"
     games = []
-    for g in games_doc["games"]:
-        source, achs = achievements_by_key.get(g["key"], (None, []))
-        row = {k: v for k, v in g.items() if k != "exp"}
-        row["hours"] = round(g["minutes"] / 60, 1) if g.get("minutes") is not None else None
-        row["achievementListSource"] = source
-        row["achievements"] = achs
-        games.append(row)
+    for r in rows:
+        g = {k: v for k, v in r.items() if not k.startswith("_")}
+        g["hours"] = round(r["minutes"] / 60, 1) if r.get("minutes") is not None else None
+        g["achievements"] = r["_ach"]
+        g["monthlyMinutes"] = [[m, v] for m, v, _ in cb.monthly([r["_series"]], r.get("firstPlayed"), today) if v]
+        games.append(g)
     export = {
-        "exportedAt": games_doc.get("generatedAt"),
-        "retrievedAt": games_doc.get("retrievedAt"),
-        "source": "exophase.com",
+        "exportedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sources": ["Exophase", "Steam Web API", "Steam Replay", "Nintendo Store play history"],
         "profile": {"username": config.get("username"), "playerId": games_doc.get("playerId"),
                     "profileUrl": config.get("profileUrl")},
-        "totals": {k: v for k, v in (games_doc.get("totals") or {}).items() if k != "exp"},
         "merges": [{"title": grp["title"], "key": grp["key"], "versions": [v["key"] for v in grp["versions"]]}
                    for grp in groups or []],
         "games": games,
@@ -204,7 +253,7 @@ def write_exports(out: Path, games_doc: dict, config: dict, achievements_by_key:
         w.writerow(ACH_CSV)
         for g in games:
             for a in g["achievements"]:
-                row = {**a, "game": g["title"], "service": g["service"], "gameId": g["gameId"]}
+                row = {**a, "game": g["title"], "service": g["service"]}
                 w.writerow([cell(row.get(c)) for c in ACH_CSV])
     return {
         "json": {"path": "data/export.json", "name": f"{base}.json"},

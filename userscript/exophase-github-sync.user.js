@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Exophase → GitHub sync
+// @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.0.1
+// @version      1.2.0
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
 // @grant        GM_getValue
@@ -9,6 +9,10 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
 // @connect      api.github.com
+// @connect      accounts.nintendo.com
+// @connect      app-api.znej.nintendo.com
+// @connect      store.steampowered.com
+// @connect      api.steampowered.com
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -193,11 +197,11 @@
       const rebase = (u) => (webBase ? webBase + new URL(u).pathname : u);
       return {
         get requests() { return count; },
-        async games(playerId, log) {
+        async games(playerId, log, sort = 1) {
           const games = [];
           const seen = new Set();
           for (let page = 1; page <= 200; page++) {
-            const j = await get(`${apiBase}/player/${playerId}/games?page=${page}&environment=&sort=1&showHidden=0`, 'json');
+            const j = await get(`${apiBase}/player/${playerId}/games?page=${page}&environment=&sort=${sort}&showHidden=0`, 'json');
             const batch = (j && j.games) || [];
             if (!j || j.success !== true) {
               if (page > 1 && !batch.length) break;
@@ -228,7 +232,7 @@
      * One sync. `repo` = { readJSON(path) -> obj|null, putFile(path, text) (stages + uploads a blob),
      * commit(message) (commits everything staged so far) }.
      */
-    async function runSync({ exo, repo, parseHTML, log = () => {}, allowDrop = false, now = () => new Date() }) {
+    async function runSync({ exo, repo, parseHTML, log = () => {}, allowDrop = false, now = () => new Date(), extra = null }) {
       const started = isoNow(now());
       const warnings = [];
       const config = (await repo.readJSON('config.json')) || {};
@@ -245,7 +249,12 @@
         throw Object.assign(new Error(`Game count fell from ${prevCount} to ${raw.length}. If you hid or removed games on purpose, use “Sync anyway”.`), { drop: true });
       }
       const retrievedAt = isoNow(now());
-      const games = raw.map(normaliseGame);
+      // Exophase's "first played" ordering is the only view that carries first-played dates
+      const firstPlayed = {};
+      try {
+        for (const g of await exo.games(playerId, null, 10)) if (Number(g.firstplayed) > 0) firstPlayed[gameKey(g)] = g.firstplayed;
+      } catch (e) { warnings.push(`First-played dates unavailable (${e.message})`); }
+      const games = raw.map((g) => normaliseGame(firstPlayed[gameKey(g)] ? { ...g, firstplayed: firstPlayed[gameKey(g)] } : g));
 
       const cutoff = isoNow(new Date(now().getTime() - STALE_DAYS * 86400000));
       const plans = [];
@@ -314,6 +323,11 @@
       await repo.putFile('data/history.json', JSON.stringify(history) + '\n');
       await repo.putFile('data/index.json', JSON.stringify(index) + '\n');
       await repo.putFile('data/last_run.json', JSON.stringify(report, null, 1) + '\n');
+      if (extra) {
+        try { await extra({ repo, log, warnings, report }); }
+        catch (e) { warnings.push(`Extra sync step failed: ${e.message}`); }
+        await repo.putFile('data/last_run.json', JSON.stringify(report, null, 1) + '\n');
+      }
       const commit = await repo.commit(`Exophase sync: ${totals.games} games, ${totals.earned}/${totals.possible} achievements`);
       log(`Done: ${todo.length} games updated, ${warnings.length} warnings.`);
       return { report, totals, commit };
@@ -377,7 +391,136 @@
       };
     }
 
-    return { runSync, githubRepo, exophaseClient, parseAwards, normaliseGame, computeTotals, updateHistory, merge, iso, fingerprint };
+    // ---------- Nintendo Store play history ----------
+    const NS_PLATFORMS = { HAC: 'Switch', BEE: 'Switch 2', CTR: '3DS', WUP: 'Wii U' };
+    const isoDate = (v) => { if (!v) return null; const d = new Date(v); return Number.isNaN(+d) ? null : isoNow(d); };
+
+    /** play_histories response -> data/nintendo/titles.json (titles you hid in Nintendo's app are left out). */
+    function normaliseNintendo(resp, retrievedAt) {
+      const hidden = new Set((resp.hiddenTitleList || []).map((h) => h.titleId));
+      const all = resp.playHistories || [];
+      return {
+        version: 1, retrievedAt, hiddenCount: all.filter((p) => hidden.has(p.titleId)).length,
+        titles: all.filter((p) => !hidden.has(p.titleId)).map((p) => ({
+          titleId: p.titleId, name: p.titleName, platform: NS_PLATFORMS[p.platform] || p.platform,
+          firstPlayed: isoDate(p.firstPlayedAt), lastPlayed: isoDate(p.lastPlayedAt),
+          days: p.totalPlayedDays ?? null, minutes: p.totalPlayedMinutes ?? null, image: p.imageUrl || '',
+          datePrecision: p.platform === 'CTR' || p.platform === 'WUP' ? 'day' : 'second',
+        })),
+      };
+    }
+
+    /** Add the recent per-day records to the accumulated log (data/nintendo/daily.json). */
+    function mergeNintendoDaily(existing, resp, retrievedAt) {
+      const daily = existing && existing.days ? existing : { version: 1, days: {}, names: {}, covered: [] };
+      daily.names = daily.names || {};
+      daily.covered = daily.covered || [];
+      const hidden = new Set((resp.hiddenTitleList || []).map((h) => h.titleId));
+      const dates = [];
+      for (const day of resp.recentPlayHistories || []) {
+        const d = String(day.playedDate).slice(0, 10);
+        dates.push(d);
+        const entries = {};
+        for (const e of day.dailyPlayHistories || []) {
+          if (hidden.has(e.titleId)) continue;
+          entries[e.titleId] = e.totalPlayedMinutes;
+          daily.names[e.titleId] = e.titleName;
+        }
+        daily.days[d] = entries;
+      }
+      if (dates.length) {
+        const from = dates.sort()[0];
+        const to = retrievedAt.slice(0, 10) > dates[dates.length - 1] ? retrievedAt.slice(0, 10) : dates[dates.length - 1];
+        daily.covered.push([from, to]);
+        daily.covered.sort((a, b) => a[0].localeCompare(b[0]));
+        const merged = [];
+        for (const r of daily.covered) {
+          const last = merged[merged.length - 1];
+          const next = last && new Date(new Date(last[1]).getTime() + 86400000).toISOString().slice(0, 10);
+          if (last && r[0] <= next) last[1] = r[1] > last[1] ? r[1] : last[1];
+          else merged.push([...r]);
+        }
+        daily.covered = merged;
+      }
+      return daily;
+    }
+
+    /** A per-game play-history response -> [{date, minutes}]. Field names vary between Nintendo's apps, so be lenient. */
+    function parseTitleHistory(resp) {
+      const list = resp && [resp.playedDays, resp.dailyPlayHistories, resp.playHistories, resp.items, resp.histories].find(Array.isArray);
+      if (!list) return null;  // not a shape we recognise: treat as "this address doesn't serve per-game history"
+      const out = [];
+      for (const d of list) {
+        const when = d.playedDate || d.date || d.playedAt || d.day;
+        const mins = d.minutesPlayed ?? d.totalPlayedMinutes ?? d.playedMinutes ?? d.minutes;
+        if (!when || mins == null) continue;
+        out.push({ date: String(when).slice(0, 10), minutes: Number(mins) || 0 });
+      }
+      return out;
+    }
+
+    /** Put one game's full day-by-day history into the daily log, marking that game's log complete up to `through`. */
+    function mergeTitleHistory(existing, titleId, name, days, through) {
+      const daily = existing && existing.days ? existing : { version: 1, days: {}, names: {}, covered: [] };
+      daily.names = daily.names || {};
+      daily.complete = daily.complete || {};
+      for (const { date, minutes } of days) {
+        if (minutes > 0) (daily.days[date] ??= {})[titleId] = minutes;
+      }
+      daily.names[titleId] = name;
+      daily.complete[titleId] = through;
+      return daily;
+    }
+
+    // ---------- Steam Replay ----------
+    /** One GetUserYearInReview response -> per-game minutes per month + first-played dates. */
+    function normaliseReplayYear(payload) {
+      const ps = (((payload || {}).response || {}).stats || {}).playtime_stats;
+      if (!ps) return null;
+      const monthly = {};
+      for (const mo of ps.months || []) {
+        const key = new Date(mo.rtime_month * 1000).toISOString().slice(0, 7);
+        const total = (mo.stats || {}).total_playtime_seconds || 0;
+        const exact = new Map((mo.appid || []).map((a) => [a.appid, (a.stats || {}).total_playtime_seconds || 0]));
+        const apps = new Set([...exact.keys(), ...(mo.game_summary || []).map((g) => g.appid)]);
+        for (const app of apps) {
+          const summary = (mo.game_summary || []).find((g) => g.appid === app);
+          const secs = exact.has(app) ? exact.get(app) : (total * ((summary || {}).relative_playtime_percentagex100 || 0)) / 10000;
+          if (secs <= 0) continue;
+          (monthly[app] ??= {})[key] = [Math.round((secs / 60) * 10) / 10, exact.has(app) ? 0 : 1];
+        }
+      }
+      const firstPlayed = {};
+      for (const g of ps.game_summary || []) if (g.rtime_first_played_lifetime > 0) firstPlayed[g.appid] = iso(g.rtime_first_played_lifetime);
+      return { year: (payload.response.stats || {}).year, monthly, firstPlayed };
+    }
+
+    function mergeReplay(existing, years, exclude = new Set(), allowed = null) {
+      const doc = existing && existing.monthly ? existing : { version: 1, years: [], monthly: {}, firstPlayed: {}, names: {}, coverage: {} };
+      doc.coverage = doc.coverage || {};
+      for (const y of years) {
+        if (!y || !y.year) continue;
+        for (const app of Object.keys(doc.monthly)) {  // replace that year's months
+          for (const m of Object.keys(doc.monthly[app])) if (m.startsWith(`${y.year}-`)) delete doc.monthly[app][m];
+        }
+        for (const [app, months] of Object.entries(y.monthly)) {
+          if (exclude.has(Number(app)) || (allowed && !allowed.has(Number(app)))) continue;
+          Object.assign(doc.monthly[app] ??= {}, months);
+        }
+        for (const [app, fp] of Object.entries(y.firstPlayed)) {
+          if (exclude.has(Number(app)) || (allowed && !allowed.has(Number(app)))) continue;
+          if (!doc.firstPlayed[app] || fp < doc.firstPlayed[app]) doc.firstPlayed[app] = fp;
+        }
+        if (!doc.years.includes(y.year)) doc.years.push(y.year);
+        doc.coverage[y.year] = { from: `${y.year}-01-01`, to: `${y.year}-12-14` };
+      }
+      doc.years.sort();
+      for (const app of Object.keys(doc.monthly)) if (!Object.keys(doc.monthly[app]).length) delete doc.monthly[app];
+      return doc;
+    }
+
+    return { runSync, githubRepo, exophaseClient, parseAwards, normaliseGame, computeTotals, updateHistory, merge, iso, fingerprint,
+      normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, mergeTitleHistory };
   })();
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
@@ -413,6 +556,207 @@
     return { status: r.status, text: await r.text() };
   };
   const parseHTML = (html) => new DOMParser().parseFromString(html, 'text/html');
+  const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+  /** GM_xmlhttpRequest as a promise. anonymous:true sends no cookies. */
+  function gm(method, url, { headers = {}, data, anonymous = true, timeout = 30000 } = {}) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method, url, headers, data, anonymous, nocache: true, timeout,
+        onload: (r) => resolve({ status: r.status, text: r.responseText || '' }),
+        onerror: () => reject(new Error(`Network error (${new URL(url).host})`)),
+        ontimeout: () => reject(new Error(`Timed out (${new URL(url).host})`)),
+      });
+    });
+  }
+  const parseJSON = (t) => { try { return JSON.parse(t); } catch { return null; } };
+
+  // ---- Nintendo Account sign-in (the Nintendo Store app's login, read-only use) ----
+  const NS = {
+    client: '5c38e31cd085304b', scope: 'openid user user.mii user.email user.links[].id',
+    accounts: 'https://accounts.nintendo.com/connect/1.0.0',
+    api: 'https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories', locale: 'en-US',
+  };
+  NS.redirect = `npf${NS.client}://auth`;
+  const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+  async function nintendoStartSignIn() {
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const state = b64url(crypto.getRandomValues(new Uint8Array(36)));
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    GM_setValue('nsPending', { verifier, state, at: Date.now() });
+    const q = new URLSearchParams({
+      state, redirect_uri: NS.redirect, client_id: NS.client, scope: NS.scope, response_type: 'session_token_code',
+      session_token_code_challenge: challenge, session_token_code_challenge_method: 'S256', theme: 'login_form',
+    });
+    return `${NS.accounts}/authorize?${q}`;
+  }
+
+  async function nintendoFinishSignIn(link) {
+    link = (link || '').trim();
+    const pending = GM_getValue('nsPending');
+    if (!pending) throw new Error('Start with “Connect Nintendo account” first.');
+    if (!link.startsWith(`${NS.redirect}#`)) throw new Error(`That isn’t the right link. It should start with ${NS.redirect}#`);
+    const frag = new URLSearchParams(link.split('#')[1]);
+    if (frag.get('state') !== pending.state) throw new Error('That link is from an older sign-in. Click Connect again.');
+    const res = await gm('POST', `${NS.accounts}/api/session_token`, {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      data: new URLSearchParams({ client_id: NS.client, session_token_code: frag.get('session_token_code') || '',
+        session_token_code_verifier: pending.verifier }).toString(),
+    });
+    const j = parseJSON(res.text);
+    if (res.status !== 200 || !j || !j.session_token) throw new Error(`Nintendo refused the sign-in (HTTP ${res.status}). The link works once, for a few minutes — try again.`);
+    GM_setValue('nsSession', j.session_token);
+    GM_setValue('nsAccess', null);
+    GM_setValue('nsPending', null);
+  }
+
+  async function nintendoAccessToken(force = false) {
+    const cached = GM_getValue('nsAccess');
+    if (!force && cached && cached.exp > Date.now() + 60000) return cached.token;
+    const res = await gm('POST', `${NS.accounts}/api/token`, {
+      headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' },
+      data: JSON.stringify({ client_id: NS.client, session_token: GM_getValue('nsSession'),
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer-session-token' }),
+    });
+    const j = parseJSON(res.text);
+    if (res.status !== 200 || !j || !j.access_token) {
+      throw new Error(res.status === 400 || res.status === 401
+        ? 'Nintendo sign-in has expired — reconnect your Nintendo account in the panel' : `Nintendo token request failed (HTTP ${res.status})`);
+    }
+    GM_setValue('nsAccess', { token: j.access_token, exp: Date.now() + (j.expires_in || 900) * 1000 });
+    return j.access_token;
+  }
+
+  async function nintendoPlayHistory() {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await gm('GET', NS.api, { headers: { Authorization: `Bearer ${await nintendoAccessToken(attempt > 0)}`,
+        Accept: 'application/json', 'gentry-locale': NS.locale } });
+      if (res.status === 401 && attempt === 0) continue;
+      const j = parseJSON(res.text);
+      if (res.status !== 200 || !j || !Array.isArray(j.playHistories)) throw new Error(`Nintendo play history failed (HTTP ${res.status})`);
+      return j;
+    }
+    throw new Error('Nintendo play history failed');
+  }
+
+  // Per-game history: Nintendo's apps show every day a game was played. The address isn't documented, so the
+  // first sync tries the likely ones and remembers which works (shown in the panel and in data/last_run.json).
+  const NS_TITLE_URLS = [
+    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/${id}?limit=100&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories/game_titles/${id}?limit=100&offset=${off}`,
+    (id, off) => `https://app-api.znej.nintendo.com/api/v1/users/me/play_histories/game_titles/${id}?limit=100&offset=${off}`,
+  ];
+  async function nintendoTitleHistory(titleId) {
+    const tried = [];
+    const known = GM_getValue('nsTitleUrl');
+    const order = known != null ? [known] : NS_TITLE_URLS.map((_, i) => i);
+    for (const i of order) {
+      const days = [];
+      for (let off = 0, page = 0; page < 100; page++) {
+        await new Promise((r) => setTimeout(r, 300));
+        const res = await gm('GET', NS_TITLE_URLS[i](titleId, off), { headers: {
+          Authorization: `Bearer ${await nintendoAccessToken()}`, Accept: 'application/json', 'gentry-locale': NS.locale } });
+        const j = parseJSON(res.text);
+        const got = res.status === 200 ? Core.parseTitleHistory(j) : null;
+        if (!got) { tried.push(`#${i + 1}: HTTP ${res.status}${res.status === 200 ? ' (unrecognised reply)' : ''}`); break; }
+        days.push(...got);
+        if (got.length < 100) {
+          if (known == null) GM_setValue('nsTitleUrl', i);
+          return { days, endpoint: i + 1 };
+        }
+        off += got.length;
+      }
+      if (days.length) return { days, endpoint: i + 1 };
+    }
+    if (known != null) GM_setValue('nsTitleUrl', null);
+    const err = new Error(`per-game history not available (${tried.join(', ')})`);
+    err.unavailable = true;
+    throw err;
+  }
+
+  // ---- Steam Replay (needs you signed in to Steam in this browser) ----
+  async function steamReplay({ repo, log, report }) {
+    const config = (await repo.readJSON('config.json')) || {};
+    const steamId = config.steam && config.steam.steamId;
+    if (!steamId) throw new Error('config.json has no steam.steamId');
+    const state = (await repo.readJSON('data/steam/state.json')) || {};
+    const exclude = new Set([...((config.steam && config.steam.exclude) || []), ...(state.private || [])].map(Number));
+    // only games the Steam sync has listed: it has already left out anything private
+    const owned = await repo.readJSON('data/steam/owned.json');
+    if (!owned || !owned.games) throw new Error('waiting for the first Steam sync in GitHub Actions');
+    const allowed = new Set(owned.games.map((g) => Number(g.appid)));
+    const cfg = await gm('GET', 'https://store.steampowered.com/pointssummary/ajaxgetasyncconfig', { anonymous: false });
+    const token = ((parseJSON(cfg.text) || {}).data || {}).webapi_token;
+    if (!token) throw new Error('Sign in to Steam (store.steampowered.com) in this browser to fetch Steam Replay');
+    const years = [];
+    for (let y = 2022; y <= new Date().getUTCFullYear(); y++) {
+      log(`Steam Replay ${y}…`);
+      const res = await gm('GET', `https://api.steampowered.com/ISaleFeatureService/GetUserYearInReview/v1/?access_token=${encodeURIComponent(token)}&steamid=${steamId}&year=${y}&force_regenerate=false&access_source=0`);
+      const norm = Core.normaliseReplayYear(parseJSON(res.text));
+      if (norm && Object.keys(norm.monthly).length) years.push({ ...norm, year: norm.year || y });
+    }
+    if (!years.length) throw new Error('Steam returned no Replay data');
+    const doc = Core.mergeReplay(await repo.readJSON('data/steam/replay.json'), years, exclude, allowed);
+    await repo.putFile('data/steam/replay.json', JSON.stringify(doc) + '\n');
+    report.replay = years.map((y) => y.year);
+    GM_setValue('replayLast', Date.now());
+  }
+
+  /** Due when any finished year since 2022 is missing (so the first run backfills them all), at most daily. */
+  function replayDue(years) {
+    const d = new Date();
+    const lastYear = d.getUTCMonth() === 11 && d.getUTCDate() >= 15 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+    const have = new Set(years || []);
+    let missing = false;
+    for (let y = 2022; y <= lastYear; y++) if (!have.has(y)) missing = true;
+    return missing && Date.now() - (GM_getValue('replayLast') || 0) > 86400000;
+  }
+
+  /** Runs inside each sync, before its commit: Nintendo play history, and Steam Replay when a new year is out. */
+  function extraSteps({ forceReplay = false } = {}) {
+    return async ({ repo, log, warnings, report }) => {
+      if (GM_getValue('nsSession')) {
+        try {
+          log('Nintendo play history…');
+          const resp = await nintendoPlayHistory();
+          const at = nowIso();
+          const titles = Core.normaliseNintendo(resp, at);
+          await repo.putFile('data/nintendo/titles.json', JSON.stringify(titles) + '\n');
+          let daily = Core.mergeNintendoDaily(await repo.readJSON('data/nintendo/daily.json'), resp, at);
+          // full day-by-day history per game: everything on the first run, then only games played since
+          const seen = (await repo.readJSON('data/nintendo/state.json')) || { lastPlayed: {} };
+          const todo = titles.titles.filter((t) => !(daily.complete || {})[t.titleId] || seen.lastPlayed[t.titleId] !== t.lastPlayed);
+          let ok = 0, endpoint = null, unavailable = null;
+          for (const [i, t] of todo.entries()) {
+            log(`Nintendo history ${i + 1}/${todo.length}: ${t.name}`);
+            try {
+              const r = await nintendoTitleHistory(t.titleId);
+              daily = Core.mergeTitleHistory(daily, t.titleId, t.name, r.days, at.slice(0, 10));
+              seen.lastPlayed[t.titleId] = t.lastPlayed;
+              endpoint = r.endpoint;
+              ok++;
+            } catch (e) {
+              if (e.unavailable) { unavailable = e.message; break; }
+              warnings.push(`Nintendo history for ${t.name}: ${e.message}`);
+            }
+          }
+          if (unavailable) warnings.push(`Nintendo: ${unavailable}; only the last week of daily play is saved`);
+          await repo.putFile('data/nintendo/daily.json', JSON.stringify(daily) + '\n');
+          await repo.putFile('data/nintendo/state.json', JSON.stringify(seen) + '\n');
+          report.nintendo = { titles: titles.titles.length, hidden: titles.hiddenCount, retrievedAt: at,
+            perGameHistory: unavailable ? 'unavailable' : { updated: ok, endpoint } };
+        } catch (e) { warnings.push(`Nintendo: ${e.message}`); }
+      }
+      try {
+        const replay = await repo.readJSON('data/steam/replay.json');
+        if (forceReplay || replayDue(replay && replay.years)) await steamReplay({ repo, log, report });
+      } catch (e) {
+        GM_setValue('replayLast', Date.now());
+        warnings.push(`Steam Replay: ${e.message}`);
+      }
+    };
+  }
 
   // ---- lock so two tabs don't sync at once ----
   const tabId = Math.random().toString(36).slice(2);
@@ -426,7 +770,7 @@
   const releaseLock = () => { const l = GM_getValue(KEY.lock); if (l && l.id === tabId) GM_setValue(KEY.lock, null); };
 
   let running = false;
-  async function sync({ allowDrop = false, manual = false } = {}) {
+  async function sync({ allowDrop = false, manual = false, forceReplay = false } = {}) {
     const s = settings();
     if (running) return;
     if (!configured(s)) { openPanel(); return; }
@@ -437,10 +781,12 @@
     try {
       const repo = Core.githubRepo(ghApi(s.token), { repo: s.repo, branch: s.branch || 'main' });
       const exo = Core.exophaseClient(exoRequest);
-      const res = await Core.runSync({ exo, repo, parseHTML, log, allowDrop });
+      const res = await Core.runSync({ exo, repo, parseHTML, log, allowDrop, extra: extraSteps({ forceReplay }) });
       GM_setValue(KEY.lastOk, Date.now());
       GM_setValue(KEY.last, { ok: true, at: Date.now(), commit: res.commit, warnings: res.report.warnings.slice(0, 20),
-        summary: `${res.totals.games} games · ${res.totals.earned}/${res.totals.possible} achievements · ${res.report.updated} updated` });
+        summary: `${res.totals.games} games · ${res.totals.earned}/${res.totals.possible} achievements · ${res.report.updated} updated`
+          + (res.report.nintendo ? ` · Nintendo ${res.report.nintendo.titles} titles${res.report.nintendo.perGameHistory === 'unavailable' ? ' (per-game history unavailable)' : ''}` : '')
+          + (res.report.replay ? ` · Steam Replay ${res.report.replay.join(', ')}` : '') });
       pill(`Exophase sync done — ${res.report.updated} game${res.report.updated === 1 ? '' : 's'} updated${res.report.warnings.length ? `, ${res.report.warnings.length} warnings` : ''}`, 'ok', 8000);
     } catch (e) {
       GM_setValue(KEY.last, { ok: false, at: Date.now(), error: e.message, drop: !!e.drop });
@@ -466,7 +812,7 @@
       background:#1f242b;color:#e8e8e8;cursor:pointer;font:inherit}.exs-panel button.primary{background:#2f81f7;border-color:#2f81f7;color:#fff;font-weight:600}
     .exs-panel button:disabled{opacity:.5;cursor:default}.exs-status{margin-top:12px;padding:8px 10px;background:#1b1f25;border-radius:8px;font-size:12px;color:#c4cbd4;white-space:pre-wrap}
     .exs-x{position:absolute;top:10px;right:12px;background:none!important;border:0!important;font-size:18px!important;color:#999!important}
-    .exs-panel a{color:#7cb4ff}.exs-check{display:flex;gap:6px;align-items:center;margin-top:10px;color:#c4cbd4}`;
+    .exs-panel{max-height:calc(100vh - 90px);overflow:auto}.exs-panel h4{margin:16px 0 4px;font-size:13px}.exs-note{font-size:12px;color:#aab2bd}.exs-steps{margin:6px 0 8px 18px;padding:0;font-size:12px;color:#c4cbd4}.exs-panel a{color:#7cb4ff}.exs-check{display:flex;gap:6px;align-items:center;margin-top:10px;color:#c4cbd4}`;
   const style = document.createElement('style');
   style.textContent = css;
   document.documentElement.appendChild(style);
@@ -521,20 +867,66 @@
     const anyway = el('button', { textContent: 'Sync anyway', style: 'display:none', onclick: () => sync({ manual: true, allowDrop: true }) });
     panel = el('div', { className: 'exs-panel' },
       el('button', { className: 'exs-x', textContent: '×', onclick: openPanel }),
-      el('h3', { textContent: 'Exophase → GitHub sync' }),
+      el('h3', { textContent: 'Exophase + Nintendo → GitHub sync' }),
       el('label', { textContent: 'Repository (owner/name)' }), repo,
       el('label', { textContent: 'Branch' }), branch,
       el('label', { textContent: 'GitHub token (fine-grained, Contents: read & write on this repo only)' }), token,
       el('label', { textContent: 'Auto-sync when you visit Exophase, at most every N hours' }), hours,
       el('label', { className: 'exs-check' }, auto, document.createTextNode('Auto-sync enabled')),
       el('div', { className: 'exs-row' }, el('button', { textContent: 'Save', onclick: () => { save(); status.textContent = 'Saved.'; } }), test, go, anyway),
-      status);
+      status,
+      nintendoSection(),
+      el('h4', { textContent: 'Steam Replay' }),
+      el('div', { className: 'exs-note', textContent: 'Monthly playtime from Steam’s Year in Review (2022 onwards). Fetched automatically whenever a finished year is missing; needs you signed in to Steam in this browser, and the Steam sync in GitHub Actions set up first.' }),
+      el('div', { className: 'exs-row' }, el('button', { textContent: 'Fetch Steam Replay now', onclick: () => { save(); sync({ manual: true, forceReplay: true }); } })));
     panel._status = status;
     panel._go = go;
     panel._anyway = anyway;
     document.body.appendChild(panel);
     renderPanelStatus();
   }
+  function nintendoSection() {
+    const box = el('div');
+    const draw = () => {
+      const connected = !!GM_getValue('nsSession');
+      const pending = GM_getValue('nsPending');
+      const msg = el('div', { className: 'exs-note' });
+      box.replaceChildren(el('h4', { textContent: 'Nintendo play history' }));
+      if (connected) {
+        box.append(el('div', { className: 'exs-note', textContent: '✓ Connected. Each sync also saves your Nintendo play history (Switch, Switch 2, 3DS, Wii U), including each game’s day-by-day log where Nintendo provides it.' }),
+          el('div', { className: 'exs-row' }, el('button', { textContent: 'Disconnect', onclick: () => {
+            GM_setValue('nsSession', null); GM_setValue('nsAccess', null); draw(); } })));
+        return;
+      }
+      box.append(el('div', { className: 'exs-note', textContent: 'Optional. Uses the Nintendo Store app’s sign-in on Nintendo’s own page; this script never sees your password and only reads play history.' }));
+      if (!pending) {
+        box.append(el('div', { className: 'exs-row' }, el('button', { textContent: 'Connect Nintendo account', onclick: async () => {
+          const url = await nintendoStartSignIn();
+          window.open(url, '_blank', 'noopener');
+          draw();
+        } })));
+        return;
+      }
+      const input = el('input', { type: 'text', placeholder: `${NS.redirect}#session_state=…`, autocomplete: 'off' });
+      box.append(
+        el('ol', { className: 'exs-steps' },
+          el('li', { textContent: 'Sign in on the Nintendo page that opened.' }),
+          el('li', { textContent: 'On “Link an external account”, right-click the red “Select this person” button and choose Copy Link.' }),
+          el('li', { textContent: 'Paste it here and click Finish.' })),
+        input,
+        el('div', { className: 'exs-row' },
+          el('button', { className: 'primary', textContent: 'Finish', onclick: async () => {
+            msg.textContent = 'Connecting…';
+            try { await nintendoFinishSignIn(input.value); draw(); } catch (e) { msg.textContent = '✗ ' + e.message; }
+          } }),
+          el('button', { textContent: 'Open sign-in again', onclick: async () => window.open(await nintendoStartSignIn(), '_blank', 'noopener') }),
+          el('button', { textContent: 'Cancel', onclick: () => { GM_setValue('nsPending', null); draw(); } })),
+        msg);
+    };
+    draw();
+    return box;
+  }
+
   function renderPanelStatus() {
     if (!panel) return;
     const last = GM_getValue(KEY.last);
@@ -554,6 +946,7 @@
 
   GM_registerMenuCommand('Exophase sync: open panel', openPanel);
   GM_registerMenuCommand('Exophase sync: sync now', () => sync({ manual: true }));
+  GM_registerMenuCommand('Exophase sync: fetch Steam Replay', () => sync({ manual: true, forceReplay: true }));
 
   // ---- auto-sync on visit ----
   const s = settings();
@@ -562,4 +955,5 @@
   } else if (s.auto && Date.now() - (GM_getValue(KEY.lastOk) || 0) > s.autoHours * 3600000) {
     setTimeout(() => sync(), 3000);
   }
+
 })();

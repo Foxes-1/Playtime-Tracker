@@ -38,6 +38,12 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", norm(s)).strip("-")[:60] or "game"
 
 
+def _newness(g: dict):
+    """Exophase adds records in release order, so a higher Exophase game id is a newer version. Records from other
+    sources (Steam-only, Nintendo Store) have no Exophase id and fall back to when you first played them."""
+    return (1 if g.get("gameId") else 0, g.get("gameId") or 0, g.get("firstPlayed") or "")
+
+
 class MergeError(Exception):
     pass
 
@@ -83,7 +89,7 @@ def resolve(merges: list[dict], games: list[dict]) -> tuple[list[dict], list[str
             if found:
                 notes.append(f"“{label}”: only one version found so far, shown as a normal game")
             continue
-        versions = sorted(found, key=lambda g: g.get("gameId") or 0, reverse=True)  # newest Exophase record first
+        versions = sorted(found, key=_newness, reverse=True)  # newest version first
         artwork = versions[0]
         if m.get("artwork"):
             pick = [g for g in found if g["key"] == m["artwork"] or norm(g["title"]) == norm(m["artwork"])]
@@ -108,7 +114,7 @@ def suggest(games: list[dict], merged_keys: set[str]) -> list[dict]:
     out = []
     for group in by_base.values():
         if len(group) > 1:
-            versions = sorted(group, key=lambda g: g.get("gameId") or 0, reverse=True)
+            versions = sorted(group, key=_newness, reverse=True)
             out.append({"title": base_title(versions[0]["title"]), "games": [g["title"] for g in versions]})
     return sorted(out, key=lambda s: s["title"].casefold())
 
@@ -171,6 +177,8 @@ def merged_row(group: dict, lists: dict[str, tuple]) -> tuple[dict, dict]:
         "earned": best["earned"] if best else 0, "total": best["total"] if best else 0,
         "anyEarned": anyv["earned"] if anyv else None, "anyTotal": anyv["total"] if anyv else None,
         "minutes": sum(known) if known else None,
+        "playedDays": sum(g.get("playedDays") or 0 for g in vs) or None,
+        "sources": sorted({s for g in vs for s in g.get("sources") or []}),
         "firstPlayed": pick("firstPlayed", min), "lastPlayed": pick("lastPlayed", max), "lastUnlock": pick("lastUnlock", max),
         "completed": min((g["completed"] for g in complete if g["completed"]), default=None),
         "image": art["image"], "awardsUrl": art["awardsUrl"], "listSource": "merged",

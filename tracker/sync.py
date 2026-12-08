@@ -1,17 +1,3 @@
-"""Refresh the data/ folder from Exophase.
-
-    python -m tracker.sync                      # normal incremental refresh
-    python -m tracker.sync --import export.json # seed achievement lists from the browser userscript export
-    python -m tracker.sync --allow-drop         # accept a big drop in the number of games (after checking!)
-
-Each run:
-  1. downloads the full games list (a few requests);
-  2. for games whose progress changed, re-downloads earned achievements;
-  3. for games with no full achievement list yet, or a stale one, downloads the achievements page
-     (rarity drifts slowly, so only REFRESH_PER_RUN stale lists are refreshed per run);
-  4. writes data/games.json, data/achievements/<key>.json, data/history.json and data/last_run.json.
-Nothing in data/ is replaced until the games list has downloaded and passed its checks.
-"""
 from __future__ import annotations
 
 import argparse
@@ -161,7 +147,13 @@ def run(player_id: str, data_dir: Path, allow_drop: bool = False, client: ex.Cli
             f"(games hidden/removed on Exophase), rerun with --allow-drop. Previous data kept.")
         return 3
     retrieved_at = now_iso()
-    games = [ex.normalise_game(g) for g in raw_games]
+    # Exophase's "first played" ordering is the only view that carries first-played dates
+    first_played = {}
+    try:
+        first_played = {ex.game_key(g): g["firstplayed"] for g in client.games(player_id, sort=10) if (g.get("firstplayed") or 0) > 0}
+    except ex.ExophaseError as e:
+        warnings.append(f"First-played dates unavailable ({e})")
+    games = [ex.normalise_game({**g, "firstplayed": first_played.get(ex.game_key(g)) or g.get("firstplayed")}) for g in raw_games]
     by_key = {g["key"]: g for g in games}
 
     # ---- decide what each game needs ----

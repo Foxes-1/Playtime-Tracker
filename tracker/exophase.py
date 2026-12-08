@@ -1,10 +1,3 @@
-"""Talking to Exophase: the public JSON API plus the achievement pages.
-
-Exophase has no official API. These are the endpoints its own site uses:
-  games list   GET {API}/player/{profile_player_id}/games?page=N&environment=&sort=1&showHidden=0
-  earned list  GET {API}/player/{service_player_id}/game/{game_id}/earned
-  full list    the game's achievements page on www.exophase.com (HTML; no JSON equivalent exists)
-"""
 from __future__ import annotations
 
 import os
@@ -81,12 +74,12 @@ class Client:
         raise ExophaseError(str(last_err))
 
     # ---------- API ----------
-    def games(self, player_id: int | str) -> list[dict]:
+    def games(self, player_id: int | str, sort: int = 1) -> list[dict]:
         """Every game on the profile. Strict: any oddity raises rather than returning a partial list."""
         games: list[dict] = []
         seen: set[str] = set()
         for page in range(1, MAX_PAGES + 1):
-            url = f"{API_BASE}/player/{player_id}/games?page={page}&environment=&sort=1&showHidden=0"
+            url = f"{API_BASE}/player/{player_id}/games?page={page}&environment=&sort={sort}&showHidden=0"
             data = self._get(url)
             if not isinstance(data, dict):
                 raise ExophaseError(f"Unexpected games response on page {page}")

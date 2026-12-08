@@ -1,24 +1,66 @@
 # Exophase tracker
 
-Keeps a running copy of an Exophase profile (every game, playtime, and every achievement, earned and locked) and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
+Keeps a running copy of a gaming history (every game, playtime, and every achievement, earned and locked) from Exophase, Steam and Nintendo, and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
 
-**How it fits together:** A browser userscript does the fetching, whenever Exophase is loaded. It commits the results to this repo, and that commit triggers GitHub Actions to rebuild and publish the dashboard.
+**How it fits together:** Exophase and Nintendo block requests from GitHub's servers, so a browser userscript fetches those whenever Exophase is loaded. Steam doesn't, so GitHub Actions syncs it twice a day from Valve's API. Every commit, from either side, triggers GitHub Actions to rebuild and publish the dashboard.
 
 **Dashboard**
-- **Games**: search, filter by service and progress, sort. Click a game for its full achievement list, split by DLC, with rarity, EXP and unlock dates. Descriptions of hidden achievements are blurred until you reveal them.
+- **Games**: search, filter by service and progress, sort. Click a game for:
+  - its rankings;
+  - its playtime over time;
+  - its full achievement list, split by DLC, with rarity and unlock dates. Descriptions of hidden achievements are blurred until revealed.
 - **Stats**: unlocks per month, time by service, earned achievements by rarity tier, most played games, rarest and most recent unlocks.
-- **History**: achievements over time (built from unlock dates, so it covers the whole history), hours played at each daily snapshot, and what changed in the last 7, 30 or 90 days.
+- **History**:
+  - achievements over time, built from unlock dates so it covers the whole history;
+  - hours played per month by service;
+  - what changed in the last 7, 30 or 90 days.
+- **Export**: the full data as JSON, plus games and achievements as CSV.
 
 ## What a sync does
 
-1. **Downloads the games list** from Exophase's API.
+**Browser sync** (userscript):
+1. **Downloads the games list** from Exophase's API, including first-played dates.
 2. **For each game whose progress changed** (earned count, total, last unlock or last played), fetches the earned achievements and the game's achievements page. The page has the full list: locked achievements, descriptions, rarity and DLC groups.
 3. **Refreshes rarity on 20 more lists per sync**, starting with the oldest that are over 14 days old.
-4. **Commits** `data/games.json`, the changed `data/achievements/<key>.json` files, `data/history.json` (one snapshot per day), `data/index.json` (sync state) and `data/last_run.json`.
+4. **Nintendo, if connected**:
+   - downloads the play history: every Switch, Switch 2, 3DS and Wii U game, with days played;
+   - downloads each game's day-by-day log: backfilled on the first run, then refreshed for games played since.
+5. **Steam Replay, when a finished year since 2022 is missing**: downloads Steam's Year in Review, which gives playtime per game per month. It needs a Steam sign-in in the browser, and only keeps games the Steam sync lists.
+6. **Commits**:
+   - `data/games.json` and the changed `data/achievements/<key>.json` files;
+   - `data/history.json` (one snapshot per day);
+   - `data/index.json` (sync state) and `data/last_run.json`;
+   - the Nintendo files and `data/steam/replay.json`.
+
+**Steam sync** (GitHub Actions, needs the `STEAM_API_KEY` secret):
+1. **Downloads the played games** with playtime (total and per platform) and last played. Games set to private on Steam are left out.
+2. **For each game whose playtime changed**, fetches its achievements with exact unlock times. It refreshes descriptions and icons every 60 days, and global unlock percentages for 30 games per run once they're 14 days old.
+3. **Commits** `data/steam/owned.json`, the changed `data/steam/achievements/<appid>.json` files and `data/steam/history.json` (one snapshot per day).
+
+## How the sources combine
+
+- **Steam games**:
+  - **From Steam**: playtime, last played and unlock times.
+  - **From Exophase**: DLC groups, rarity tiers and descriptions.
+  - **Matching**: achievements are matched by name.
+  - **Steam-only achievements**: they get a tier estimated from Steam's unlock percentage.
+  - **Steam-only games**: games missing from Exophase are added.
+- **Nintendo games**:
+  - **From Exophase**: playtime. Nintendo's own figure is used only for games Exophase doesn't list.
+  - **From Nintendo**: platforms and days played.
+  - **First played**: the earliest date any source reports.
+  - **Never added up**: Switch and Switch 2 Edition records of the same game overlap.
+  - **Extra games**: 3DS, Wii U and Switch games that Exophase never captured.
+  - **Hidden games**: titles hidden in Nintendo's app stay hidden.
+- **Playtime over time**: a running total per game.
+  - **Starting point**: when tracking begins (Steam Replay in January 2022, Nintendo's logs around March 2025), or the first-played date if that's later.
+  - **Starting value**: the current total minus everything tracked since then.
+  - **Order of preference**: Steam Replay months come first, then Steam's daily snapshots, then Exophase's. For Nintendo, the day-by-day logs come before Exophase.
+  - **Gaps**: stretches no source covers are shaded as having no data.
 
 ## Merging versions of the same game
 
-Some games appear on Exophase more than once: remasters, editions, or separate releases. When listed in `merges.json`, the dashboard shows each group as one game:
+Some games appear more than once: remasters, editions, or separate releases. When listed in `merges.json`, the dashboard shows each group as one game:
 
 ```json
 {
@@ -31,34 +73,40 @@ Some games appear on Exophase more than once: remasters, editions, or separate r
 }
 ```
 
-- **`games`:** exact titles as Exophase shows them (capitals, dashes and quote marks don't matter), or keys like `5309889-4378`.
+- **`games`:** exact titles as the dashboard shows them (capitals, dashes and quote marks don't matter), or keys like `5309889-4378`. Titles that don't exist yet are ignored until they appear.
 - **`title`:** optional. By default it's the newest version's title with the edition wording removed.
 - **`artwork`:** optional. By default it's the newest version.
 
 How a merged game is shown:
-- **Playtime:** the versions added together.
+- **Playtime:** the versions added together, including the running total.
 - **Last played:** the most recent of the versions.
 - **Progress bar:** the best version's progress.
 - **The game's panel:**
   - a table of the versions;
   - each version's achievements in its own section;
   - an **Earned in any version** view, when the versions share the same achievement list.
-- **Totals:** the Games count counts a merged game once. The achievement, EXP and playtime totals stay exactly as Exophase counts them.
-- **Exports:** the downloads stay raw, one entry per Exophase record, plus a `merges` list.
+- **Totals:** the Games count counts a merged game once. The achievement and playtime totals count every version.
+- **Exports:** the downloads stay raw, one entry per record, plus a `merges` list.
 
 Each build looks for likely pairs (titles that differ only by words like *Remastered*, *Enhanced* or *Definitive Edition*). It lists them, ready to paste into `merges.json`, under **Possible merges** on the summary page of the workflow run in the **Actions** tab.
 
 ## Layout
 
 ```text
-config.json                 profile to track
-userscript/exophase-github-sync.user.js   browser sync
+config.json                 profile to track (Exophase player id, Steam id)
+merges.json                 versions shown as one game
+userscript/exophase-github-sync.user.js   browser sync (Exophase, Nintendo, Steam Replay)
 site/                       dashboard (HTML, CSS and JS)
-tracker/                    Python sync and site builder
-.github/workflows/sync.yml  builds and deploys the dashboard on every push
+tracker/                    Steam sync, source combining and site builder
+data/                       Exophase data
+data/steam/                 Steam data and Steam Replay
+data/nintendo/              Nintendo play history and day-by-day logs
+.github/workflows/sync.yml  syncs Steam twice a day, builds and deploys the dashboard on every push
 ```
 
 ## Notes
 
-- Playtime is whatever each service reports to Exophase. Nintendo games have playtime but no achievements.
-- Game artwork and achievement icons load from Exophase's image server (`m.exophase.com`).
+- Playtime is whatever each service reports. Nintendo's own records before about March 2025 can be incomplete, so its day-by-day logs may start later than the first play.
+- Steam Replay covers 1 January to about 14 December and appears in mid-December, so the current year's Steam months show as having no data until then.
+- Nintendo's play-history service is undocumented (it's the one Nintendo's own apps use) and only read from. The per-game logs' address isn't documented either; the first sync tries the likely ones and the panel reports whether one worked.
+- Game artwork and icons load from Exophase's, Steam's and Nintendo's image servers.

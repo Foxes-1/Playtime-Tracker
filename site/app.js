@@ -1,4 +1,5 @@
 import { hbars, columns, line, showTip, hideTip } from './charts.js';
+const compactNum = (n) => (n >= 1000 ? `${(n / 1000).toLocaleString('en-GB', { maximumFractionDigits: 1 })}k` : n.toLocaleString('en-GB', { maximumFractionDigits: 1 }));
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -19,6 +20,8 @@ const int = (n) => (n ?? 0).toLocaleString('en-GB');
 const hours = (min) => (min == null ? 'Unknown'
   : `${(min / 60).toLocaleString('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}h`);
 const hoursExact = hours;
+const dur = (m) => (m > 0 && m < 6 ? `${Math.round(m)} min` : hours(m));
+const hoursQ = (g) => hours(g.minutes);
 const pct = (v) => `${(v ?? 0).toLocaleString('en-GB', { maximumFractionDigits: 1 })}%`;
 const date = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
@@ -35,15 +38,16 @@ export const monthLabel = (d) => `${d.toLocaleDateString('en-GB', { month: 'shor
 const fold = (s) => (s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[‘’‛′]/g, "'")
   .replace(/[“”]/g, '"').toLowerCase();
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
-const img = (src, attrs = {}) => h('img', { alt: '', loading: 'lazy', ...attrs, src: safeUrl(src) || BLANK, onerror: (e) => { if (e.target.src !== BLANK) e.target.src = BLANK; } });
+const img = (src, attrs = {}) => h('img', { alt: '', loading: 'lazy', ...attrs, src: safeImg(src) || BLANK, onerror: (e) => { if (e.target.src !== BLANK) e.target.src = BLANK; } });
 const safeUrl = (u) => (/^https:\/\/([a-z0-9-]+\.)*exophase\.com\//i.test(u || '') ? u : null);
+const safeImg = (u) => (/^https:\/\/([a-z0-9-]+\.)*(exophase\.com|nintendo\.net|steamstatic\.com|steampowered\.com)\//i.test(u || '') ? u : null);
 
 // Fixed service → colour slot. Colour follows the service everywhere, never its rank.
 const SERVICES = {
   steam: ['Steam', 1], nintendo: ['Nintendo', 2], psn: ['PlayStation', 3], xbox: ['Xbox', 4],
   retro: ['RetroAchievements', 5], gog: ['GOG', 6], epic: ['Epic', 7], apple: ['Apple', 8],
 };
-const svcName = (s) => (SERVICES[s] ? SERVICES[s][0] : s ? s[0].toUpperCase() + s.slice(1) : 'Other');
+const svcName = (s) => (SERVICES[s] ? SERVICES[s][0] : s && s !== 'other' ? s[0].toUpperCase() + s.slice(1) : 'Other');
 const platformText = (g) => { const p = (g.platforms || []).filter((x) => x && x !== svcName(g.service)); return p.length ? ` · ${p.join(', ')}` : ''; };
 const servicesOf = (g) => g.services || [g.service];
 const svcColor = (s) => (SERVICES[s] ? `var(--series-${SERVICES[s][1]})` : 'var(--series-other)');
@@ -65,6 +69,7 @@ const S = {
 const lazy = {
   unlocks: () => (S.unlocks ??= getJSON('data/unlocks.json')),
   history: () => (S.history ??= getJSON('data/history.json')),
+  monthly: () => (S.monthly ??= getJSON('data/monthly.json')),
 };
 
 // ---------- header & tiles ----------
@@ -73,7 +78,10 @@ function renderHeader() {
   document.title = `${s.username || 'Gaming'} — game tracker`;
   $('#who').textContent = s.username ? `${s.username}’s games` : 'Gaming tracker';
   const up = $('#updated');
-  up.textContent = `Data from Exophase, updated ${ago(s.retrievedAt)} (${dateTime(s.retrievedAt)})`;
+  const su = s.sourcesUpdated || { exophase: s.retrievedAt };
+  const parts = [['Exophase', su.exophase], ['Steam', su.steam], ['Nintendo', su.nintendo]].filter(([, t]) => t)
+    .map(([n, t]) => `${n} ${ago(t)}`);
+  up.textContent = `Updated: ${parts.join(' · ')}`;
   if (safeUrl(s.profileUrl)) up.append(' · ', h('a', { href: s.profileUrl, rel: 'noopener' }, 'Exophase profile'));
   if (s.exports) {
     $('#exports').replaceChildren(
@@ -163,7 +171,7 @@ function gameRow(g) {
         svcName(g.service) + platformText(g),
         g.merged ? h('span', { class: 'badge', title: g.versions.map((v) => v.title).join('\n') }, `${g.versions.length} versions`) : null,
         done ? h('span', { class: 'badge good' }, '100%') : null)),
-    h('div', { class: 'num' }, h('div', { class: 'big' }, hours(g.minutes)), h('div', { class: 'small' }, 'played')),
+    h('div', { class: 'num' }, h('div', { class: 'big' }, hoursQ(g)), h('div', { class: 'small' }, 'played')),
     h('div', { class: 'progress hide-sm', title: g.merged && g.bestVersion ? `Best version: ${g.bestVersion}` : null }, g.total
       ? [h('div', { class: `bar${done ? ' done' : ''}` }, h('i', { style: `width:${frac * 100}%` })),
          h('div', { class: 'small' }, h('span', {}, `${int(g.earned)} / ${int(g.total)}`), h('span', {}, pct(g.percent)))]
@@ -177,7 +185,8 @@ async function openGame(key) {
   const g = S.gamesByKey.get(key);
   closeDrawer(false);
   if (!g) return;
-  const body = h('div', { class: 'drawer-body' }, h('div', { class: 'note-box' }, 'Loading achievements…'));
+  const body = h('div', { class: 'drawer-body' }, h('div', { class: 'note-box' }, 'Loading…'));
+  const activity = activityFor(g);
   const close = h('button', { class: 'ghost x', onclick: () => closeDrawer(), 'aria-label': 'Close' }, 'Close ✕');
   const drawer = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': g.title },
     h('div', { class: 'drawer-head' }, close,
@@ -187,28 +196,31 @@ async function openGame(key) {
             g.merged ? h('span', { class: 'badge' }, `${g.versions.length} versions`) : null,
             safeUrl(g.awardsUrl) ? h('a', { href: g.awardsUrl, rel: 'noopener', style: 'margin-left:6px' }, 'View on Exophase') : null))),
       h('div', { class: 'mini-stats' },
-        h('span', {}, h('b', {}, hoursExact(g.minutes)), g.merged ? ' played in total' : ' played'),
+        h('span', {}, h('b', {}, hours(g.minutes)), g.merged ? ' played in total' : ' played'),
+        g.playedDays ? h('span', {}, 'on ', h('b', {}, int(g.playedDays)), ' days') : null,
         g.total ? h('span', {}, h('b', {}, `${int(g.earned)}/${int(g.total)}`),
           g.merged ? ` in best version (${pct(g.percent)})` : ` achievements (${pct(g.percent)})`) : null,
         g.merged && g.anyTotal ? h('span', {}, h('b', {}, `${int(g.anyEarned)}/${int(g.anyTotal)}`), ' in any version') : null,
         g.firstPlayed ? h('span', {}, 'First played ', h('b', {}, date(g.firstPlayed))) : null,
         h('span', {}, 'Last played ', h('b', {}, date(g.lastPlayed))),
         g.completed ? h('span', {}, 'Completed ', h('b', {}, date(g.completed))) : null)),
-    activityFor(g),
+    activity,
     body);
   document.body.append(h('div', { class: 'scrim', onclick: () => closeDrawer() }), drawer);
   document.body.style.overflow = 'hidden';
   close.focus();
 
-  if (!g.merged && !g.total && !g.earned) { body.replaceChildren(h('div', { class: 'note-box muted' }, 'No achievements on Exophase for this game.')); return; }
   let data;
   try { data = await getJSON(`data/games/${encodeURIComponent(key)}.json`); }
-  catch {
-    body.replaceChildren(...[h('div', { class: 'note-box' }, g.merged
-      ? 'None of these versions has achievements on Exophase.' : 'No achievement data downloaded for this game yet.')].filter(Boolean));
+  catch { body.replaceChildren(h('div', { class: 'note-box' }, 'No details downloaded for this game yet.')); activity.fill(null); return; }
+  if (!drawer.isConnected) return;
+  activity.fill(data);
+  const anyAch = data.merged ? data.versions.some((v) => v.achievements.length) : (data.achievements || []).length;
+  if (!anyAch) {
+    body.replaceChildren(h('div', { class: 'note-box muted' }, g.service === 'nintendo'
+      ? 'Nintendo games have no achievements.' : 'No achievements for this game.'));
     return;
   }
-  if (!drawer.isConnected) return;
 
   // sections: one per version for merged games (or one combined "any version" list), else just the game
   const withAch = data.merged ? data.versions.filter((v) => v.achievements.length) : [];
@@ -294,78 +306,61 @@ function rankings(g) {
   return { rank, of: played.length, svcRank, svcOf: svcGames.length, share: total ? (100 * (g.minutes || 0)) / total : 0 };
 }
 
-/** Daily playtime for a game (merged games add their versions up). */
-function playtimeSeries(g, history) {
-  const keys = g.merged ? g.versions.map((v) => v.key) : [g.key];
-  const pts = [];
-  for (const d of history.days || []) {
-    let sum = null;
-    for (const k of keys) {
-      const v = d.games[k];
-      if (v && v[0] != null) sum = (sum || 0) + v[0];
-    }
-    if (sum != null) pts.push({ date: d.date, minutes: sum });
-  }
-  return pts;
-}
-
-function playStats(pts) {
-  if (!pts.length) return null;
-  const last = pts[pts.length - 1];
-  const since = (days) => {
-    const cutoff = new Date(new Date(last.date) - days * 86400000).toISOString().slice(0, 10);
-    const base = [...pts].reverse().find((p) => p.date <= cutoff);
-    const from = base || pts[0];
-    const inWindow = pts.filter((p) => p.date > from.date);
-    let prev = from.minutes, active = 0;
-    for (const p of inWindow) { if (p.minutes > prev) active++; prev = p.minutes; }
-    return { delta: last.minutes - from.minutes, active, partial: !base, from: from.date };
-  };
-  let lastPlay = null;
-  for (let i = pts.length - 1; i > 0; i--) {
-    if (pts[i].minutes > pts[i - 1].minutes) { lastPlay = { date: pts[i].date, delta: pts[i].minutes - pts[i - 1].minutes }; break; }
-  }
-  return { d7: since(7), d30: since(30), lastPlay, start: pts[0].date, days: pts.length };
-}
+const monthOf = (m) => new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1);
+const monthLabelLong = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 function activityFor(g) {
   const wrap = h('section', { class: 'activity' });
-  if (!(g.minutes > 0)) {
-    wrap.append(...[versionsTable(g), h('div', { class: 'note-box muted' }, g.minutes == null ? 'No playtime reported for this game.' : 'Not played yet.')].filter(Boolean));
-    return wrap;
-  }
-  const r = rankings(g);
   const tile = (value, label) => h('div', { class: 'mini-tile' }, h('div', { class: 'v' }, value), h('div', { class: 'l' }, label));
-  const tiles = h('div', { class: 'mini-tiles' },
-    tile(`#${int(r.rank)}`, `most played of ${int(r.of)} games`),
-    tile(r.share > 0 && r.share < 0.1 ? '<0.1%' : pct(r.share), 'of all your playtime'),
-    tile(`#${int(r.svcRank)}`, `on ${svcName(g.service)} (of ${int(r.svcOf)})`));
+  let tiles = null;
+  if (g.minutes > 0) {
+    const r = rankings(g);
+    tiles = h('div', { class: 'mini-tiles' },
+      tile(`#${int(r.rank)}`, `most played of ${int(r.of)} games`),
+      tile(r.share > 0 && r.share < 0.1 ? '<0.1%' : pct(r.share), 'of all your playtime'),
+      tile(`#${int(r.svcRank)}`, `on ${svcName(g.service)} (of ${int(r.svcOf)})`));
+  }
   const chart = h('div', { class: 'chart' });
-  const note = h('p', { class: 'desc' }, 'Loading playtime history…');
-  wrap.append(...[tiles, versionsTable(g), h('h3', { class: 'act-h' }, 'Playtime over time'), chart, note].filter(Boolean));
+  const note = h('p', { class: 'desc' });
+  wrap.append(...[tiles, versionsTable(g),
+    g.minutes > 0 ? h('h3', { class: 'act-h' }, 'Playtime over time') : h('div', { class: 'note-box muted' },
+      g.minutes == null ? 'No playtime reported for this game.' : 'Not played yet.'),
+    chart, note].filter(Boolean));
 
-  lazy.history().then((history) => {
-    if (!wrap.isConnected && !document.querySelector('.drawer')) return;
-    const pts = playtimeSeries(g, history);
-    const st = playStats(pts);
-    if (!st) { note.textContent = 'No history for this game yet.'; return; }
-    const recent = (w, label) => (w.delta > 0
-      ? `+${hours(w.delta)} ${w.partial ? `since tracking began (${date(w.from)})` : label}, played on ${w.active} day${w.active === 1 ? '' : 's'}`
-      : `Not played ${w.partial ? 'since tracking began' : label}`);
-    if (pts.length >= 2) tiles.append(tile(st.d30.delta > 0 ? `+${hours(st.d30.delta)}` : '0.0h', st.d30.partial ? 'since tracking began' : 'in the last 30 days'));
-    if (pts.length < 2) {
+  wrap.fill = (data) => {
+    if (!(g.minutes > 0)) return;
+    const cum = data && data.cumulative;
+    const rec = data && data.recent;
+    if (tiles && rec && rec.d30 && (!rec.d30.partial || rec.d30.minutes > 0)) {
+      tiles.append(tile(rec.d30.minutes > 0 ? `+${hours(rec.d30.minutes)}` : '0.0h', rec.d30.partial ? `since ${date(rec.since)}` : 'in the last 30 days'));
+    }
+    if (!cum || cum.points.length < 2) {
       chart.remove();
-      note.textContent = `Tracking began ${date(st.start)}. The chart fills in as daily syncs come in.`;
+      note.textContent = 'No playtime history for this game yet. It builds up from the syncs.';
       return;
     }
-    line(chart, pts.map((p) => ({ x: new Date(p.date), y: Math.round(p.minutes / 6) / 10,
-      tip: `${date(p.date)}\n${hours(p.minutes)} played` })), { height: 150, format: (v) => hours(v * 60), zero: false, area: false });
-    note.replaceChildren(...[
-      h('span', {}, recent(st.d7, 'in the last 7 days')), h('br'),
-      h('span', {}, recent(st.d30, 'in the last 30 days')),
-      ...(st.lastPlay ? [h('br'), h('span', {}, `Most recent play: +${hours(st.lastPlay.delta)}, recorded ${date(st.lastPlay.date)}`)] : []),
-      h('br'), h('span', { class: 'fine' }, 'Based on daily syncs, so a “day” is when the sync noticed the extra time.')]);
-  }).catch(() => { note.textContent = 'Couldn’t load playtime history.'; });
+    const pts = cum.points.map(([d, m], i) => {
+      const prev = i ? cum.points[i - 1][1] : null;
+      return { x: new Date(`${d}T12:00:00`), y: Math.round(m / 6) / 10,
+        tip: `${date(`${d}T12:00:00Z`)}\n${hours(m)} played${prev != null && m > prev ? ` (+${dur(m - prev)})` : ''}` };
+    });
+    const bands = cum.gaps.map(([a, b]) => ({ from: new Date(`${a}T00:00:00`), to: new Date(`${b}T23:59:59`) }));
+    line(chart, pts, { height: 170, zero: false, area: false, bands, format: (v) => `${compactNum(v)}h` });
+    const months = (data && data.monthly) || [];
+    const srcs = [...new Set(months.flatMap(([, , f]) => f.src || []))];
+    const lines = [];
+    lines.push(cum.before
+      ? `Starts ${date(`${cum.start}T12:00:00Z`)} at ${hours(cum.base)}: your total now minus the ${hours(cum.tracked)} tracked since then.`
+      : `Starts when you first played it, ${date(`${cum.start}T12:00:00Z`)}.`);
+    if (rec && rec.d7) {
+      const w = (x, label) => (x.minutes > 0 ? `+${dur(x.minutes)} ${label}, on ${x.days} day${x.days === 1 ? '' : 's'}` : `Not played ${label}`);
+      if (rec.d7.partial) lines.push(w(rec.d30, `since daily tracking began (${date(rec.since)})`));
+      else lines.push(w(rec.d7, 'in the last 7 days'), ...(rec.d30.partial ? [] : [w(rec.d30, 'in the last 30 days')]));
+      if (rec.last) lines.push(`Most recent play: ${date(rec.last.date)} (+${dur(rec.last.minutes)})`);
+    }
+    note.replaceChildren(...lines.flatMap((l) => [h('span', {}, l), h('br')]),
+      h('span', { class: 'fine' }, `Tracked with ${srcs.join(', ') || 'daily syncs'}.${bands.length ? ' Grey = no data for that stretch (the line is flat because nothing was measured).' : ''}`));
+  };
   return wrap;
 }
 
@@ -465,7 +460,7 @@ async function renderStats(view) {
 // ---------- history tab ----------
 async function renderHistory(view) {
   view.replaceChildren(h('div', { class: 'note-box' }, 'Loading…'));
-  const [history, unlocks] = await Promise.all([lazy.history(), lazy.unlocks()]);
+  const [history, unlocks, monthly] = await Promise.all([lazy.history(), lazy.unlocks(), lazy.monthly()]);
   const days = history.days || [];
 
   // cumulative achievements from unlock timestamps: full history, not just since tracking began
@@ -477,8 +472,20 @@ async function renderHistory(view) {
   for (const [d, n] of [...perDay.entries()].sort()) { run += n; cum.push({ x: new Date(d), y: run }); }
   const undated = unlocks.length - dated.length;
 
-  const hoursPts = days.map((d) => ({ x: new Date(d.date), y: Math.round(d.totals.minutes / 6) / 10,
-    tip: `${date(d.date)}\n${hours(d.totals.minutes)} played · ${int(d.totals.earned)} achievements` }));
+  // hours per month, stacked by service; services with no data that month are called out
+  const svcOrder = ['steam', 'nintendo', 'other'].filter((sv) => monthly.some(([, , by]) => sv in by));
+  const monthRows = monthly.map(([m, total, by, est]) => {
+    const missing = svcOrder.filter((sv) => by[sv] == null);
+    return {
+      label: monthLabel(monthOf(m)),
+      value: total == null ? 0 : Math.round(total / 6) / 10,
+      missing: total == null,
+      segments: svcOrder.filter((sv) => by[sv] != null).map((sv) => ({ value: by[sv] / 60, color: svcColor(sv) })),
+      tip: total == null ? `${monthLabelLong(m)}\nNo data for this month`
+        : [monthLabelLong(m), `${hours(total)} in total${est ? ' (partly estimated)' : ''}`,
+          ...svcOrder.map((sv) => `${svcName(sv)}: ${by[sv] == null ? 'no data' : hours(by[sv])}`)].join('\n'),
+    };
+  });
 
   const changes = h('section', { class: 'card wide' });
   const windows = [[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'Since tracking began']];
@@ -526,10 +533,15 @@ async function renderHistory(view) {
     card('Achievements over time', `Running total from unlock dates${undated ? ` (${int(undated)} without a date not shown)` : ''}`,
       (el) => (cum.length ? line(el, cum, { format: (v) => `${int(v)} achievements` }) : el.append('No unlocks yet.')),
       () => ({ head: ['Date', 'Total'], rows: cum.filter((_, i) => i % Math.ceil(cum.length / 60) === 0 || i === cum.length - 1).map((p) => [date(p.x.toISOString()), int(p.y)]) }), 'wide'),
-    card('Hours played over time', days.length > 1 ? `Total playtime at each daily snapshot since ${date(days[0].date)}`
-      : 'Builds up from each daily sync (one snapshot so far)',
-      (el) => line(el, hoursPts, { format: (v) => hours(v * 60), zero: false, area: false }),
-      () => ({ head: ['Date', 'Hours', 'Achievements'], rows: days.map((d) => [date(d.date), hours(d.totals.minutes), int(d.totals.earned)]) }), 'wide'),
+    card('Hours played per month', 'Steam from Steam Replay (2022 on) and daily syncs; Nintendo from its daily play log, which starts when its sync does. Grey = no data at all; hover a month to see which services had data.',
+      (el) => {
+        el.append(h('div', { class: 'legend' }, svcOrder.map((sv) => h('span', {}, h('span', { class: 'dot', style: `background:${svcColor(sv)}` }), svcName(sv)))));
+        const box = h('div');
+        el.append(box);
+        columns(box, monthRows, { height: 220, format: (v) => `${compactNum(v)}h` });
+      },
+      () => ({ head: ['Month', 'Total', ...svcOrder.map(svcName)], rows: monthly.map(([m, total, by]) => [monthLabelLong(m),
+        total == null ? 'No data' : hours(total), ...svcOrder.map((sv) => (by[sv] == null ? '—' : hours(by[sv])))]) }), 'wide'),
     changes));
 }
 

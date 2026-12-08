@@ -63,34 +63,54 @@ export function hbars(el, rows, { format = compact } = {}) {
   el.appendChild(wrap);
 }
 
-/** rows: [{label, value, tip}] — vertical columns, e.g. per month */
-export function columns(el, rows, { height = 200, format = compact, labelEvery } = {}) {
+/**
+ * Vertical columns, e.g. per month.
+ * rows: [{label, value, tip, segments?: [{value, color}], missing?: bool, partial?: bool}]
+ *  - segments stack bottom-up (2px surface gap between them); value is the total
+ *  - missing: no data for that period -> a faint full-height band instead of a bar
+ *  - partial: some sources had no data -> a small mark above the bar
+ */
+export function columns(el, rows, { height = 200, format = compact, labelEvery, color = 'var(--accent)' } = {}) {
   const draw = () => {
     el.innerHTML = '';
     const W = Math.max(280, el.clientWidth), H = height;
-    const m = { t: 8, r: 4, b: 22, l: 36 };
+    const m = { t: 10, r: 4, b: 22, l: 40 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
-    const max = niceMax(Math.max(...rows.map((r) => r.value), 1));
+    const max = niceMax(Math.max(...rows.map((r) => r.value || 0), 1));
     const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img' }, el);
     for (let i = 0; i <= 4; i++) {
       const y = m.t + ih - (ih * i) / 4;
       svg('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, class: i ? 'gridline' : 'baseline' }, s);
-      svg('text', { x: m.l - 6, y: y + 4, 'text-anchor': 'end' }, s).textContent = compact((max * i) / 4);
+      svg('text', { x: m.l - 6, y: y + 4, 'text-anchor': 'end' }, s).textContent = format((max * i) / 4);
     }
     const band = iw / rows.length;
     const bw = Math.min(24, Math.max(2, band - 2));
     const every = labelEvery || Math.ceil(rows.length / Math.max(2, Math.floor(iw / 56)));
+    const base = m.t + ih;
     rows.forEach((r, i) => {
       const x = m.l + band * i + (band - bw) / 2;
-      const h = (r.value / max) * ih;
-      const y = m.t + ih - h;
-      if (h > 0) {
-        const rad = Math.min(4, bw / 2, h);
-        svg('path', { d: `M${x},${m.t + ih}V${y + rad}Q${x},${y} ${x + rad},${y}H${x + bw - rad}Q${x + bw},${y} ${x + bw},${y + rad}V${m.t + ih}Z`,
-          fill: 'var(--accent)' }, s);
+      if (r.missing) {
+        svg('rect', { x: m.l + band * i, y: m.t, width: band, height: ih, fill: 'var(--line)', opacity: 0.35 }, s);
+      } else {
+        const segs = r.segments && r.segments.length ? r.segments.filter((g) => g.value > 0) : [{ value: r.value || 0, color }];
+        let y = base;
+        segs.forEach((g, j) => {
+          const h = (g.value / max) * ih;
+          if (h <= 0) return;
+          const gap = j > 0 ? 2 : 0;  // surface gap between stacked segments
+          const top = y - h + gap;
+          if (j === segs.length - 1) {
+            const rad = Math.min(4, bw / 2, y - top);
+            svg('path', { d: `M${x},${y}V${top + rad}Q${x},${top} ${x + rad},${top}H${x + bw - rad}Q${x + bw},${top} ${x + bw},${top + rad}V${y}Z`, fill: g.color }, s);
+          } else {
+            svg('rect', { x, y: top, width: bw, height: Math.max(0, y - top), fill: g.color }, s);
+          }
+          y -= h;
+        });
+        if (r.partial) svg('circle', { cx: x + bw / 2, cy: Math.min(y, base) - 6, r: 2, fill: 'var(--ink-3)' }, s);
       }
       const hit = svg('rect', { x: m.l + band * i, y: m.t, width: band, height: ih, fill: 'transparent' }, s);
-      hit.addEventListener('pointermove', (e) => showTip(r.tip || `${r.label}\n${format(r.value)}`, e.clientX, e.clientY));
+      hit.addEventListener('pointermove', (e) => showTip(r.tip || `${r.label}\n${r.missing ? 'No data' : format(r.value)}`, e.clientX, e.clientY));
       hit.addEventListener('pointerleave', hideTip);
       if (i % every === 0) {
         svg('text', { x: m.l + band * i + band / 2, y: H - 6, 'text-anchor': 'middle' }, s).textContent = r.label;
@@ -102,7 +122,7 @@ export function columns(el, rows, { height = 200, format = compact, labelEvery }
 }
 
 /** points: [{x: Date, y: number, tip?}] — single series line with crosshair tooltip */
-export function line(el, points, { height = 220, format = compact, area = true, zero = true } = {}) {
+export function line(el, points, { height = 220, format = compact, area = true, zero = true, bands = [] } = {}) {
   const draw = () => {
     el.innerHTML = '';
     if (!points.length) return;
@@ -125,6 +145,12 @@ export function line(el, points, { height = 220, format = compact, area = true, 
       const y = m.t + ih - (ih * i) / 4;
       svg('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, class: i ? 'gridline' : 'baseline' }, s);
       svg('text', { x: m.l - 6, y: y + 4, 'text-anchor': 'end' }, s).textContent = compact(minY + ((maxY - minY) * i) / 4);
+    }
+    // shaded periods (e.g. no data): [{from: Date, to: Date, tip}]
+    for (const b of bands) {
+      const bx0 = Math.max(m.l, X(b.from)), bx1 = Math.min(W - m.r, X(b.to));
+      if (bx1 - bx0 < 1) continue;
+      svg('rect', { x: bx0, y: m.t, width: bx1 - bx0, height: ih, fill: 'var(--line)', opacity: 0.35 }, s);
     }
     // x ticks: years if span > 2y, else months
     const span = x1 - x0;
