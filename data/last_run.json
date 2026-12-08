@@ -1,12 +1,21 @@
 {
  "source": "browser",
- "startedAt": "2026-12-08T00:58:39Z",
- "finishedAt": "2026-12-08T00:58:44Z",
- "requests": 7,
+ "startedAt": "2026-12-08T04:40:54Z",
+ "finishedAt": "2026-12-08T04:41:01Z",
+ "requests": 12,
  "games": 253,
- "updated": 1,
+ "updated": 0,
  "pagesBlocked": false,
  "missingFullLists": [],
  "orphanedCaches": [],
- "warnings": []
+ "warnings": [
+  "Nintendo: per-game history not available (#2: HTTP 503); only the last week of daily play is saved",
+  "Steam Replay: waiting for the first Steam sync in GitHub Actions"
+ ],
+ "nintendo": {
+  "titles": 42,
+  "hidden": 57,
+  "retrievedAt": "2026-12-08T04:41:07Z",
+  "perGameHistory": "unavailable"
+ }
 }
