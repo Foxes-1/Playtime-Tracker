@@ -1,4 +1,3 @@
-"""hidden.json: games left off the dashboard (they are still synced and stored)."""
 import json
 from pathlib import Path
 
@@ -34,7 +33,7 @@ def resolve(entries: list, rows: list[dict], merged_keys: set, threshold: int | 
             by_app.setdefault(int(r["appid"]), []).append(r)
         by_key[r["key"]] = [r]
         by_title.setdefault(norm(r["title"]), []).append(r)
-    hide, report = set(), {"hidden": [], "played": [], "merged": [], "unmatched": []}
+    hide, report = set(), {"hidden": [], "played": [], "merged": [], "mergedUnplayed": [], "unmatched": []}
     for e in entries:
         if isinstance(e, int):
             found = by_app.get(e, [])
@@ -44,7 +43,11 @@ def resolve(entries: list, rows: list[dict], merged_keys: set, threshold: int | 
             report["unmatched"].append(e)
         for r in found:
             if r["key"] in merged_keys:
-                report["merged"].append(r["title"])
+                if not r.get("minutes") and not r.get("earned"):  # never played: no reason to keep it in the merge
+                    hide.add(r["key"])
+                    report["mergedUnplayed"].append(r["title"])
+                else:
+                    report["merged"].append(r["title"])
             elif threshold is not None and (r.get("minutes") or 0) >= threshold:
                 report["played"].append(r["title"])
             else:
