@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.3.1
+// @version      1.4.0
 // @description  Syncs your Exophase games and achievements to your exophase-tracker GitHub repo while you browse Exophase.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
@@ -9,11 +9,11 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
+// @grant        GM_addValueChangeListener
+// @grant        unsafeWindow
 // @connect      api.github.com
 // @connect      accounts.nintendo.com
 // @connect      app-api.znej.nintendo.com
-// @connect      store.steampowered.com
-// @connect      api.steampowered.com
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -548,22 +548,65 @@
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
 
-  // On Steam's store, where Firefox sends your Steam sign-in: keep the token Steam Replay needs, then stop.
+  // On Steam's store (signed in, first-party): read Steam Replay from its pages for any finished year the repo lacks.
   if (location.hostname === 'store.steampowered.com') {
-    const keep = (token) => {
-      if (!token) return false;
-      let exp = 0;
-      try { exp = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch {}
-      GM_setValue('steamToken', { token, exp: exp || Date.now() + 12 * 3600000 });
-      return true;
-    };
-    let fromPage = null;
-    try { fromPage = JSON.parse(document.getElementById('application_config').dataset.store_user_config).webapi_token; } catch {}
-    if (!keep(fromPage)) {
-      window.fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'include' })
-        .then((r) => r.json()).then((j) => keep(j && j.data && j.data.webapi_token)).catch(() => {});
-    }
+    collectSteamReplay();
     return;
+  }
+
+  function lastFinishedReplayYear(d = new Date()) {
+    return d.getUTCMonth() === 11 && d.getUTCDate() >= 15 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+  }
+
+  async function collectSteamReplay() {
+    let user = null;
+    try { user = JSON.parse(document.getElementById('application_config').getAttribute('data-userinfo')); } catch {}
+    if (!user || !user.logged_in || !user.steamid) return;
+    const wanted = GM_getValue('replayWanted');
+    const have = new Set(GM_getValue('replayHave') || []);
+    const missing = [];
+    for (let y = 2022; y <= lastFinishedReplayYear(); y++) if (!have.has(y)) missing.push(y);
+    const recentTry = Date.now() - (GM_getValue('replayTry') || 0) < 86400000;
+    if (!wanted && (!missing.length || recentTry)) return;
+    GM_setValue('replayTry', Date.now());
+    const note = toast('Exophase sync: reading Steam Replay…');
+    // the page's own fetch, so the request carries your Steam sign-in; the script's fetch as a fallback
+    const fetchers = [];
+    try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow.fetch) fetchers.push(unsafeWindow.fetch.bind(unsafeWindow)); } catch {}
+    fetchers.push(fetch.bind(window));
+    const years = [];
+    for (let y = 2022; y <= new Date().getUTCFullYear(); y++) {
+      note(`Exophase sync: reading Steam Replay ${y}…`);
+      for (const f of fetchers) {
+        try {
+          const html = await (await f(`/replay/${user.steamid}/${y}`)).text();
+          const c = new DOMParser().parseFromString(html, 'text/html').getElementById('application_config');
+          const raw = c && c.getAttribute(`data-yearinreview_${user.accountid}_${y}`);
+          if (!raw) continue;
+          const norm = Core.normaliseReplayYear({ response: { stats: JSON.parse(raw) } });
+          if (norm && Object.keys(norm.monthly).length) years.push({ ...norm, year: norm.year || y });
+          break;
+        } catch {}
+      }
+    }
+    if (!years.length) { note('Exophase sync: no Steam Replay found on Steam’s pages', 8000); return; }
+    GM_setValue('replayPending', { steamid: String(user.steamid), at: Date.now(), years });
+    GM_setValue('replayWanted', null);
+    note(`Exophase sync: Steam Replay ${years.map((y) => y.year).join(', ')} read. Your Exophase tab saves it to GitHub${wanted ? '; this tab can be closed' : ' on its next sync'}.`, 15000);
+  }
+
+  function toast(first) {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;bottom:16px;left:16px;z-index:2147483647;max-width:420px;padding:10px 14px;border-radius:18px;'
+      + 'background:#1f4fa8;color:#fff;font:14px/1.4 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.4)';
+    box.textContent = first;
+    document.body.append(box);
+    let timer = null;
+    return (text, hideAfter = 0) => {
+      box.textContent = text;
+      clearTimeout(timer);
+      if (hideAfter) timer = setTimeout(() => box.remove(), hideAfter);
+    };
   }
 
   // ======================================================================
@@ -733,48 +776,31 @@
     return { i: null, tried };
   }
 
-  // ---- Steam Replay (needs you signed in to Steam in this browser) ----
+  // ---- Steam Replay: read on Steam's store (see collectSteamReplay), saved here ----
   async function steamReplay({ repo, log, report }) {
     const config = (await repo.readJSON('config.json')) || {};
     const steamId = config.steam && config.steam.steamId;
     if (!steamId) throw new Error('config.json has no steam.steamId');
+    const pending = GM_getValue('replayPending');
+    if (!pending) {
+      throw Object.assign(new Error('press “Fetch Steam Replay now”: it opens Steam Replay in a new tab, which needs you signed in to Steam'), { waiting: true });
+    }
+    if (String(pending.steamid) !== String(steamId)) {
+      GM_setValue('replayPending', null);
+      throw new Error('the Steam tab was signed in to a different Steam account than config.json’s; nothing saved');
+    }
     const state = (await repo.readJSON('data/steam/state.json')) || {};
     const exclude = new Set([...((config.steam && config.steam.exclude) || []), ...(state.private || [])].map(Number));
     // only games the Steam sync has listed: it has already left out anything private
     const owned = await repo.readJSON('data/steam/owned.json');
     if (!owned || !owned.games) throw Object.assign(new Error('no Steam data in the repo yet. It appears after the next GitHub Actions run; if this persists, check the STEAM_API_KEY secret and that run’s Sync Steam step'), { waiting: true });
     const allowed = new Set(owned.games.map((g) => Number(g.appid)));
-    const kept = GM_getValue('steamToken');
-    let token = kept && kept.exp > Date.now() + 5 * 60000 ? kept.token : null;
-    if (!token) {
-      const cfg = await gm('GET', 'https://store.steampowered.com/pointssummary/ajaxgetasyncconfig', { anonymous: false });
-      token = ((parseJSON(cfg.text) || {}).data || {}).webapi_token;
-    }
-    if (!token) {
-      throw Object.assign(new Error('open or reload any store.steampowered.com page while signed in to Steam, then fetch again. The script picks up your Steam sign-in there, as Firefox doesn’t share it with other sites'), { waiting: true });
-    }
-    const years = [];
-    for (let y = 2022; y <= new Date().getUTCFullYear(); y++) {
-      log(`Steam Replay ${y}…`);
-      const res = await gm('GET', `https://api.steampowered.com/ISaleFeatureService/GetUserYearInReview/v1/?access_token=${encodeURIComponent(token)}&steamid=${steamId}&year=${y}&force_regenerate=false&access_source=0`);
-      const norm = Core.normaliseReplayYear(parseJSON(res.text));
-      if (norm && Object.keys(norm.monthly).length) years.push({ ...norm, year: norm.year || y });
-    }
-    if (!years.length) throw new Error('Steam returned no Replay data');
-    const doc = Core.mergeReplay(await repo.readJSON('data/steam/replay.json'), years, exclude, allowed);
+    log('Saving Steam Replay…');
+    const doc = Core.mergeReplay(await repo.readJSON('data/steam/replay.json'), pending.years, exclude, allowed);
     await repo.putFile('data/steam/replay.json', JSON.stringify(doc) + '\n');
-    report.replay = years.map((y) => y.year);
-    GM_setValue('replayLast', Date.now());
-  }
-
-  /** Due when any finished year since 2022 is missing (so the first run backfills them all), at most daily. */
-  function replayDue(years) {
-    const d = new Date();
-    const lastYear = d.getUTCMonth() === 11 && d.getUTCDate() >= 15 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
-    const have = new Set(years || []);
-    let missing = false;
-    for (let y = 2022; y <= lastYear; y++) if (!have.has(y)) missing = true;
-    return missing && Date.now() - (GM_getValue('replayLast') || 0) > 86400000;
+    report.replay = pending.years.map((y) => y.year);
+    GM_setValue('replayPending', null);
+    GM_setValue('replayHave', doc.years);
   }
 
   /** Runs inside each sync, before its commit: Nintendo play history, and Steam Replay when a new year is out. */
@@ -831,9 +857,9 @@
       }
       try {
         const replay = await repo.readJSON('data/steam/replay.json');
-        if (forceReplay || replayDue(replay && replay.years)) await steamReplay({ repo, log, report });
+        GM_setValue('replayHave', (replay && replay.years) || []);
+        if (forceReplay || GM_getValue('replayPending')) await steamReplay({ repo, log, report });
       } catch (e) {
-        if (!e.waiting) GM_setValue('replayLast', Date.now());
         warnings.push(`Steam Replay: ${e.message}`);
       }
     };
@@ -959,7 +985,7 @@
       nintendoSection(),
       el('h4', { textContent: 'Steam Replay' }),
       el('div', { className: 'exs-note', textContent: 'Monthly playtime from Steam’s Year in Review (2022 onwards). Fetched automatically whenever a finished year is missing; needs you signed in to Steam in this browser, and the Steam sync in GitHub Actions set up first.' }),
-      el('div', { className: 'exs-row' }, el('button', { textContent: 'Fetch Steam Replay now', onclick: () => { save(); sync({ manual: true, forceReplay: true }); } })));
+      el('div', { className: 'exs-row' }, el('button', { textContent: 'Fetch Steam Replay now', onclick: () => { save(); fetchReplay(); } })));
     panel._status = status;
     panel._go = go;
     panel._anyway = anyway;
@@ -1027,7 +1053,19 @@
 
   GM_registerMenuCommand('Exophase sync: open panel', openPanel);
   GM_registerMenuCommand('Exophase sync: sync now', () => sync({ manual: true }));
-  GM_registerMenuCommand('Exophase sync: fetch Steam Replay', () => sync({ manual: true, forceReplay: true }));
+  GM_registerMenuCommand('Exophase sync: fetch Steam Replay', () => fetchReplay());
+
+  function fetchReplay() {
+    GM_setValue('replayWanted', Date.now());
+    window.open('https://store.steampowered.com/replay/', '_blank', 'noopener');
+    pill('Exophase sync: reading Steam Replay in the Steam tab…', 'info', 10000);
+  }
+  // when the Steam tab has read Replay, save it straight away
+  if (typeof GM_addValueChangeListener === 'function') {
+    GM_addValueChangeListener('replayPending', (name, oldValue, value, remote) => {
+      if (value && remote && configured(settings())) sync({ manual: true, forceReplay: true });
+    });
+  }
 
   // ---- auto-sync on visit ----
   const s = settings();
