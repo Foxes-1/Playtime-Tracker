@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.5.1
+// @version      1.6.0
 // @description  Syncs your Exophase games and achievements, Nintendo play history and Steam Replay to your Playtime Tracker GitHub repo.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
@@ -406,6 +406,27 @@
     const NS_PLATFORMS = { HAC: 'Switch', BEE: 'Switch 2', CTR: '3DS', WUP: 'Wii U' };
     const isoDate = (v) => { if (!v) return null; const d = new Date(v); return Number.isNaN(+d) ? null : isoNow(d); };
 
+    /** Title -> comparable form: no accents, symbols, capitals or "Switch 2 Edition" suffix. */
+    const titleKey = (t) => String(t || '').replace(/[™®©]/g, '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s*[–—-]\s*Nintendo Switch 2 Edition\s*$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+    /** Exophase's Nintendo games that Nintendo says were played more than `slack` minutes after Exophase's
+     *  last-played time: what an Exophase profile sync should pick up. */
+    function exophaseBehind(nsTitles, exoGames, slack = 60) {
+      const exo = new Map();
+      for (const g of exoGames) if (g.service === 'nintendo') exo.set(titleKey(g.title), g);
+      const out = new Map();
+      for (const t of nsTitles) {
+        const g = exo.get(titleKey(t.name));
+        if (!g || !t.lastPlayed) continue;
+        if ((Date.parse(t.lastPlayed) - (Date.parse(g.lastPlayed) || 0)) / 60000 > slack) {
+          const seen = out.get(g.key);
+          if (!seen || seen.lastPlayed < t.lastPlayed) out.set(g.key, { key: g.key, title: g.title, lastPlayed: t.lastPlayed });
+        }
+      }
+      return [...out.values()];
+    }
+
     /** play_histories response -> data/nintendo/titles.json (titles you hid in Nintendo's app are left out). */
     function normaliseNintendo(resp, retrievedAt) {
       const hidden = new Set((resp.hiddenTitleList || []).map((h) => h.titleId));
@@ -564,7 +585,8 @@
     }
 
     return { runSync, githubRepo, exophaseClient, parseAwards, normaliseGame, computeTotals, updateHistory, merge, iso, fingerprint,
-      normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, replyShape, mergeTitleHistory };
+      normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, replyShape, mergeTitleHistory,
+      exophaseBehind };
   })();
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
@@ -634,7 +656,7 @@
   // Browser side: settings, GitHub/Exophase transport, auto-sync, UI.
   // ======================================================================
   const KEY = { settings: 'settings', lastOk: 'lastSuccess', lock: 'lock', last: 'lastResult' };
-  const DEFAULTS = { repo: '', branch: 'main', token: '', autoHours: 12, auto: true };
+  const DEFAULTS = { repo: '', branch: 'main', token: '', autoHours: 12, auto: true, exoRefresh: true };
   const settings = () => ({ ...DEFAULTS, ...(GM_getValue(KEY.settings) || {}) });
   const configured = (s = settings()) => /^[\w.-]+\/[\w.-]+$/.test(s.repo) && s.token.length > 20;
 
@@ -897,6 +919,53 @@
   const refreshLock = () => GM_setValue(KEY.lock, { id: tabId, at: Date.now() });
   const releaseLock = () => { const l = GM_getValue(KEY.lock); if (l && l.id === tabId) GM_setValue(KEY.lock, null); };
 
+  /** If Exophase is behind Nintendo, presses its "Run profile sync" and waits (up to 3 min) until those games catch up. */
+  async function catchUpExophase(repo, log, warnings) {
+    if (!GM_getValue('nsSession') || settings().exoRefresh === false) return;
+    const config = (await repo.readJSON('config.json')) || {};
+    if (!config.playerId) return;
+    const page = async (n) => {
+      // fresh each time: a cached copy would look like Exophase hadn't caught up
+      const r = await fetch(`https://api.exophase.com/public/player/${config.playerId}/games?page=${n}&environment=&sort=1&showHidden=0&_=${Date.now()}`,
+        { credentials: 'omit', cache: 'no-store' }).then(async (x) => ({ status: x.status, text: await x.text() }));
+      return ((parseJSON(r.text) || {}).games || []).map(Core.normaliseGame);
+    };
+    log('checking whether Exophase is behind Nintendo…');
+    const ns = Core.normaliseNintendo(await nintendoPlayHistory(), nowIso()).titles;
+    const exo = Core.exophaseClient(exoRequest);
+    let behind = Core.exophaseBehind(ns, (await exo.games(config.playerId, null)).map(Core.normaliseGame));
+    if (!behind.length) return;
+    const names = (list) => list.map((b) => b.title).join(', ');
+    // the page's own fetch, so the request carries your Exophase sign-in; the script's as a fallback
+    const body = `playerId=${encodeURIComponent(config.playerId)}&scanDepth=3`;
+    let reply = null;
+    const url = 'https://api.exophase.com/account/sync/manual';
+    const opts = { method: 'POST', credentials: 'include', body,
+      headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' } };
+    const attempts = [
+      () => unsafeWindow.fetch(url, typeof cloneInto === 'function' ? cloneInto(opts, unsafeWindow) : opts),
+      () => fetch(url, opts),
+    ];
+    for (const attempt of attempts) {
+      try {
+        reply = parseJSON(await (await attempt()).text());
+        if (reply && reply.success) break;
+      } catch {}
+    }
+    if (!reply || !reply.success) {
+      warnings.push(`Exophase is behind Nintendo on ${names(behind)}, but its profile sync couldn't be started${reply && reply.message ? ` (${reply.message})` : ''}`);
+      return;
+    }
+    const started = Date.now();
+    while (behind.length && Date.now() - started < 3 * 60000) {
+      const mins = Math.floor((Date.now() - started) / 60000), secs = Math.floor((Date.now() - started) / 1000) % 60;
+      log(`waiting for Exophase to update ${names(behind)} (${mins}:${String(secs).padStart(2, '0')})…`);
+      await sleep(20000);
+      try { behind = Core.exophaseBehind(ns, [...await page(1), ...await page(2)]).filter((b) => behind.some((x) => x.key === b.key)); } catch {}
+    }
+    if (behind.length) warnings.push(`Exophase hadn't caught up with Nintendo after 3 minutes (${names(behind)}); a later sync will pick it up`);
+  }
+
   let running = false;
   async function sync({ allowDrop = false, manual = false, forceReplay = false } = {}) {
     const s = settings();
@@ -909,7 +978,11 @@
     try {
       const repo = Core.githubRepo(ghApi(s.token), { repo: s.repo, branch: s.branch || 'main' });
       const exo = Core.exophaseClient(exoRequest);
-      const res = await Core.runSync({ exo, repo, parseHTML, log, allowDrop, extra: extraSteps({ forceReplay }) });
+      const early = [];
+      try { await catchUpExophase(repo, log, early); } catch (e) { early.push(`Exophase catch-up skipped: ${e.message}`); }
+      const extra = extraSteps({ forceReplay });
+      const res = await Core.runSync({ exo, repo, parseHTML, log, allowDrop,
+        extra: async (ctx) => { ctx.warnings.push(...early); return extra(ctx); } });
       GM_setValue(KEY.lastOk, Date.now());
       GM_setValue(KEY.last, { ok: true, at: Date.now(), commit: res.commit, warnings: res.report.warnings.slice(0, 20),
         summary: `${res.totals.games} games · ${res.totals.earned}/${res.totals.possible} achievements · ${res.report.updated} updated`
@@ -974,9 +1047,11 @@
     const token = el('input', { type: 'password', value: s.token, placeholder: 'github_pat_…', autocomplete: 'off' });
     const hours = el('input', { type: 'number', value: s.autoHours, min: 1, max: 168 });
     const auto = el('input', { type: 'checkbox', checked: s.auto });
+    const exoRefresh = el('input', { type: 'checkbox', checked: s.exoRefresh !== false });
     const save = () => {
       GM_setValue(KEY.settings, { repo: repo.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''),
-        branch: branch.value.trim() || 'main', token: token.value.trim(), autoHours: Math.max(1, Number(hours.value) || 12), auto: auto.checked });
+        branch: branch.value.trim() || 'main', token: token.value.trim(), autoHours: Math.max(1, Number(hours.value) || 12), auto: auto.checked,
+        exoRefresh: exoRefresh.checked });
     };
     const status = el('div', { className: 'exs-status' });
     const test = el('button', { textContent: 'Test connection', onclick: async () => {
@@ -1001,6 +1076,7 @@
       el('label', { textContent: 'GitHub token (fine-grained, Contents: read & write on this repo only)' }), token,
       el('label', { textContent: 'Auto-sync when you visit Exophase, at most every N hours' }), hours,
       el('label', { className: 'exs-check' }, auto, document.createTextNode('Auto-sync enabled')),
+      el('label', { className: 'exs-check' }, exoRefresh, document.createTextNode('Run Exophase’s profile sync first when it’s behind Nintendo')),
       el('div', { className: 'exs-row' }, el('button', { textContent: 'Save', onclick: () => { save(); status.textContent = 'Saved.'; } }), test, go, anyway),
       status,
       nintendoSection(),
