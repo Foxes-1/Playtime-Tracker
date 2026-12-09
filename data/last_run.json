@@ -1,7 +1,7 @@
 {
  "source": "browser",
- "startedAt": "2026-12-08T17:10:58Z",
- "finishedAt": "2026-12-08T17:11:04Z",
+ "startedAt": "2026-12-09T01:03:14Z",
+ "finishedAt": "2026-12-09T01:03:20Z",
  "requests": 12,
  "games": 254,
  "updated": 0,
@@ -12,7 +12,7 @@
  "nintendo": {
   "titles": 38,
   "hidden": 61,
-  "retrievedAt": "2026-12-08T17:11:09Z",
+  "retrievedAt": "2026-12-09T01:03:26Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
