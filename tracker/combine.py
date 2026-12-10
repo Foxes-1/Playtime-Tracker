@@ -135,6 +135,33 @@ def snapshot_deltas(days: list[dict], keys) -> list[tuple[str, float]]:
     return out
 
 
+def replay_month_events(month: str, mins: float, est: bool, replay_cov, daily, tracked, first_day=None) -> list:
+    """One Steam Replay month, fitted around the daily snapshots.
+
+    Days the snapshots account for keep their own figures; the rest of Replay's total for that month is spread
+    evenly over its other days (from the first day you played that month, if known). tracked = (first, last)
+    snapshot dates: a day's play shows up in the snapshot after it, so the first snapshot day itself isn't covered."""
+    y, m = map(int, month.split("-"))
+    start = date(y, m, 1)
+    end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    for a, b in replay_cov:  # Replay's own cut-off (mid-December)
+        if a <= start.isoformat() <= b:
+            end = min(end, date.fromisoformat(b))
+    if not tracked or not tracked[0]:
+        return [(month, mins, "Steam Replay", not est)]
+    lo = max(start, date.fromisoformat(tracked[0]) + timedelta(days=1))
+    hi = min(end, date.fromisoformat(tracked[1]))
+    if lo > hi:  # no daily snapshots in this month: Replay's figure as it is
+        return [(month, mins, "Steam Replay", not est)]
+    measured = sum(v for d, v in daily if lo.isoformat() <= d <= hi.isoformat())
+    rest = mins - measured
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    days = [d for d in days if not lo <= d <= hi and (not first_day or d.isoformat() >= first_day)]
+    if rest <= 0.5 or not days:
+        return []
+    return [(d.isoformat(), round(rest / len(days), 2), "Steam Replay", not est) for d in days]
+
+
 def _in(ranges, d):
     return any(a <= d <= b for a, b in ranges)
 
@@ -283,11 +310,13 @@ def combine(src: dict, config: dict, today: date | None = None) -> tuple[list[di
         events = []  # (date-or-month, minutes, source, exact)
         estimates = []  # (date, minutes): not measured, only used for the running total
         if app is not None:
+            # daily snapshots win wherever they exist; Replay fills the rest of its months
+            daily = snapshot_deltas(sdays, [str(app)])
+            events += [(d, m, "Steam", True) for d, m in daily]
+            tracked = (sdays[0]["date"], sdays[-1]["date"]) if sdays else None
+            first_days = ((replay.get("firstDay") or {}).get(str(app)) or {})
             for month, (mins, est) in ((replay.get("monthly") or {}).get(str(app)) or {}).items():
-                events.append((month, mins, "Steam Replay", not est))
-            for d, m in snapshot_deltas(sdays, [str(app)]):
-                if not _in(replay_cov, d):
-                    events.append((d, m, "Steam", True))
+                events += replay_month_events(month, mins, est, replay_cov, daily, tracked, first_days.get(month))
             estimates = late_december(app, replay, unlocks, lambda d: _in(replay_cov, d) or _in(steam_cov, d))
         group_cov = list(ns_cov)
         if ns_group is not None:
