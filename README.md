@@ -2,7 +2,7 @@
 
 Keeps a running copy of a gaming history (every game, playtime, and every achievement, earned and locked) from Exophase, Steam and Nintendo, and publishes it as a dashboard on GitHub Pages. Each sync is committed, so the repository builds up a history over time.
 
-**How it fits together:** Exophase and Nintendo block requests from GitHub's servers, so a browser userscript fetches those whenever Exophase is loaded. Steam doesn't, so GitHub Actions syncs it from Valve's API every 6 hours, and after a browser sync if the last Steam sync was more than 6 hours ago. Every commit, from either side, triggers GitHub Actions to rebuild and publish the dashboard.
+**How it fits together:** Exophase and Nintendo block requests from GitHub's servers, so a browser userscript fetches those whenever Exophase is loaded. Steam doesn't, so GitHub Actions syncs it from Valve's API at 05:41, 11:41, 17:41, 23:11 and 23:51 UK time, and after a browser sync if the last Steam sync was more than 6 hours ago. Every commit, from either side, triggers GitHub Actions to rebuild and publish the dashboard.
 
 **Dashboard**
 - **Games**: search, filter by service and progress, sort. Click a game for:
@@ -113,7 +113,7 @@ The summary page of each workflow run lists what was hidden, what was kept and w
 ## Layout
 
 ```text
-config.json                 profile to track (Exophase player id, Steam id and links)
+config.json                 profile to track (Exophase player id, Steam id, time zone and links)
 merges.json                 versions shown as one game
 hidden.json                 games left off the dashboard
 userscript/exophase-github-sync.user.js   browser sync (Exophase, Nintendo, Steam Replay)
@@ -122,7 +122,7 @@ tracker/                    Steam sync, source combining and site builder
 data/                       Exophase data
 data/steam/                 Steam data and Steam Replay
 data/nintendo/              Nintendo play history and day-by-day logs
-.github/workflows/sync.yml  syncs Steam every 6 hours, builds and deploys the dashboard on every push
+.github/workflows/sync.yml  syncs Steam five times a day, builds and deploys the dashboard on every push
 ```
 
 ## Notes
