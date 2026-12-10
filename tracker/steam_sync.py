@@ -5,6 +5,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -123,7 +124,7 @@ def build_record(appid: int, name: str, player: list, schema_list: list, globals
 
 
 def run(steamid: str, key: str, data_dir: Path, exclude: set[int], allow_drop: bool = False, steam: Steam | None = None,
-        log=print) -> int:
+        log=print, tz: str | None = None) -> int:
     steam = steam or Steam(key)
     sd = data_dir / "steam"
     started = now_iso()
@@ -208,7 +209,9 @@ def run(steamid: str, key: str, data_dir: Path, exclude: set[int], allow_drop: b
                      if not (g.get("playtime_forever") or 0) and g["appid"] not in private},
     }, compact=True)
     hist = read_json(sd / "history.json") or {"version": 1, "days": []}
-    day = retrieved[:10]
+    # the day in your time zone (config.json "timezone"), so evening play lands on the right day
+    at = datetime.fromisoformat(retrieved.replace("Z", "+00:00"))
+    day = (at.astimezone(ZoneInfo(tz)) if tz else at).date().isoformat()
     hist["days"] = [d for d in hist["days"] if d["date"] != day] + [
         {"date": day, "at": retrieved, "games": {str(g["appid"]): g.get("playtime_forever") or 0 for g in played}}]
     hist["days"].sort(key=lambda d: d["date"])
@@ -248,7 +251,8 @@ def main(argv=None) -> int:
         print("config.json has no steam.steamId", file=sys.stderr)
         return 1
     try:
-        return run(str(steam_cfg["steamId"]), key, Path(args.data_dir), set(steam_cfg.get("exclude") or []), args.allow_drop)
+        return run(str(steam_cfg["steamId"]), key, Path(args.data_dir), set(steam_cfg.get("exclude") or []), args.allow_drop,
+                   tz=config.get("timezone"))
     except SteamError as e:
         print(f"ERROR: {e}. Previous Steam data kept.", file=sys.stderr)
         return 2
