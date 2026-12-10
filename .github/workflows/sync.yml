@@ -2,7 +2,10 @@ name: Sync and build
 
 on:
   schedule:
-    - cron: "41 */6 * * *"
+    - cron: "41 5,11,17 * * *"
+      timezone: "Europe/London"
+    - cron: "11,51 23 * * *"
+      timezone: "Europe/London"
   push:
     branches: [main]
   workflow_dispatch:
