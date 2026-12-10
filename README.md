@@ -56,7 +56,7 @@ Keeps a running copy of a gaming history (every game, playtime, and every achiev
   - **Starting point**: when tracking begins (Steam Replay in January 2022, Nintendo's logs around March 2025), or the first-played date if that's later.
   - **Starting value**: 0 when the line starts at the first play. Otherwise, the current total minus everything tracked since then.
   - **Estimates**: play no source measured is placed in the grey stretches where it most likely happened: those with achievement unlocks, then the one holding the first or last play. Steam Replay's 15–31 December gaps use the per-day rate on the days played either side. Estimates only appear in this chart.
-  - **Order of preference**: Steam Replay months come first, then Steam's daily snapshots, then Exophase's. For Nintendo, the day-by-day logs come before Exophase.
+  - **Order of preference**: Steam's daily snapshots come first, then Steam Replay for the rest of each month it covers (all of it, before daily tracking began), then Exophase's. For Nintendo, the day-by-day logs come before Exophase.
   - **Gaps**: stretches no source covers are shaded as having no data. A game not played since tracking began gets a note instead of a flat line.
 
 ## Merging versions of the same game
