@@ -2,7 +2,7 @@ name: Sync and build
 
 on:
   schedule:
-    - cron: "41 6,18 * * *"   # twice a day (UTC); GitHub may run scheduled jobs late
+    - cron: "41 */6 * * *"
   push:
     branches: [main]
   workflow_dispatch:
