@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.6.0
+// @version      1.6.1
 // @description  Syncs your Exophase games and achievements, Nintendo play history and Steam Replay to your Playtime Tracker GitHub repo.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
@@ -908,16 +908,36 @@
     };
   }
 
+  let running = false;
+
   // ---- lock so two tabs don't sync at once ----
+  // a syncing tab renews it every 20 s; one that hasn't for 90 s has gone (closed, reloaded, navigated away)
   const tabId = Math.random().toString(36).slice(2);
+  const LOCK_STALE = 90000;
+  let heartbeat = null;
   function takeLock() {
     const l = GM_getValue(KEY.lock);
-    if (l && l.id !== tabId && Date.now() - l.at < 10 * 60000) return false;
+    if (l && l.id !== tabId && Date.now() - l.at < LOCK_STALE) return false;
     GM_setValue(KEY.lock, { id: tabId, at: Date.now() });
+    clearInterval(heartbeat);
+    heartbeat = setInterval(refreshLock, 20000);
     return true;
   }
-  const refreshLock = () => GM_setValue(KEY.lock, { id: tabId, at: Date.now() });
-  const releaseLock = () => { const l = GM_getValue(KEY.lock); if (l && l.id === tabId) GM_setValue(KEY.lock, null); };
+  function refreshLock() {
+    const l = GM_getValue(KEY.lock);
+    if (!l || l.id === tabId) GM_setValue(KEY.lock, { id: tabId, at: Date.now() });
+  }
+  function releaseLock() {
+    clearInterval(heartbeat);
+    heartbeat = null;
+    const l = GM_getValue(KEY.lock);
+    if (l && l.id === tabId) GM_setValue(KEY.lock, null);
+  }
+  window.addEventListener('pagehide', () => { if (running) releaseLock(); });
+
+  /** Cloudflare's "checking your browser" page: not Exophase yet, and it reloads into the real page. */
+  const isChallengePage = () => /just a moment|attention required|checking your browser/i.test(document.title)
+    || !!document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-browser-verification, script[src*="challenges.cloudflare.com"]');
 
   /** If Exophase is behind Nintendo, presses its "Run profile sync" and waits (up to 3 min) until those games catch up. */
   async function catchUpExophase(repo, log, warnings) {
@@ -966,10 +986,10 @@
     if (behind.length) warnings.push(`Exophase hadn't caught up with Nintendo after 3 minutes (${names(behind)}); a later sync will pick it up`);
   }
 
-  let running = false;
   async function sync({ allowDrop = false, manual = false, forceReplay = false } = {}) {
     const s = settings();
     if (running) return;
+    if (isChallengePage()) { if (manual) pill('Exophase sync: waiting for Cloudflare’s check to finish', 'info', 6000); return; }
     if (!configured(s)) { openPanel(); return; }
     if (!takeLock()) { if (manual) pill('Another Exophase tab is already syncing', 'info', 6000); return; }
     running = true;
@@ -1169,7 +1189,7 @@
   if (!configured(s)) {
     if (/^\/user\//.test(location.pathname)) pill('Exophase sync: click to set up', 'info', 12000);
   } else if (s.auto && Date.now() - (GM_getValue(KEY.lastOk) || 0) > s.autoHours * 3600000) {
-    setTimeout(() => sync(), 3000);
+    setTimeout(() => { if (!isChallengePage()) sync(); }, 3000);
   }
 
 })();
