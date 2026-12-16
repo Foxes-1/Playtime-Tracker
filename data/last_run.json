@@ -1,18 +1,20 @@
 {
  "source": "browser",
- "startedAt": "2026-12-13T13:02:33Z",
- "finishedAt": "2026-12-13T13:02:44Z",
- "requests": 17,
+ "startedAt": "2026-12-16T08:48:01Z",
+ "finishedAt": "2026-12-16T08:48:08Z",
+ "requests": 14,
  "games": 254,
- "updated": 4,
+ "updated": 1,
  "pagesBlocked": false,
  "missingFullLists": [],
  "orphanedCaches": [],
- "warnings": [],
+ "warnings": [
+  "Palworld: achievements page failed (Blocked by Exophase (HTTP 403))"
+ ],
  "nintendo": {
   "titles": 38,
   "hidden": 61,
-  "retrievedAt": "2026-12-13T13:02:49Z",
+  "retrievedAt": "2026-12-16T08:48:13Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
