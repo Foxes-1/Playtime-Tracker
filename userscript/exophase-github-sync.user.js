@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Exophase + Nintendo → GitHub sync
 // @namespace    exophase-tracker
-// @version      1.6.1
+// @version      1.7.0
 // @description  Syncs your Exophase games and achievements, Nintendo play history and Steam Replay to your Playtime Tracker GitHub repo.
 // @match        https://www.exophase.com/*
 // @match        https://store.steampowered.com/*
@@ -427,6 +427,43 @@
       return [...out.values()];
     }
 
+    /** Steam Replay page HTML -> that year's stats ({ account_id, year, playtime_stats, … }), or null.
+     *  Since December 2026 the page carries them in its startup data, as JSON escaped inside a script; the depth of
+     *  escaping is read from the backslashes before each quote. */
+    function replayStatsFromHtml(html, accountId, year) {
+      for (let from = 0; ;) {
+        const i = html.indexOf('playtime_stats', from);
+        if (i < 0) return null;
+        from = i + 1;
+        if (html[i - 1] !== '"') continue;
+        let b = 0;
+        while (html[i - 2 - b] === '\\') b++;
+        const Q = '\\'.repeat(b) + '"';
+        const start = html.lastIndexOf('{' + Q + 'account_id' + Q, i);
+        if (start < 0) continue;
+        let depth = 0, inStr = false, end = -1;
+        for (let k = start; k < html.length; k++) {
+          const c = html[k];
+          if (c === '"') {
+            let n = 0;
+            while (html[k - 1 - n] === '\\') n++;
+            if (n === b) inStr = !inStr;
+            continue;
+          }
+          if (inStr) continue;
+          if (c === '{') depth++;
+          else if (c === '}' && --depth === 0) { end = k; break; }
+        }
+        if (end < 0) continue;
+        let text = html.slice(start, end + 1);
+        try {
+          for (let lv = b; lv > 0; lv = (lv - 1) / 2) text = JSON.parse('"' + text + '"');
+          const stats = JSON.parse(text);
+          if (stats && stats.playtime_stats && (!year || stats.year === year) && (!accountId || stats.account_id === accountId)) return stats;
+        } catch {}
+      }
+    }
+
     /** play_histories response -> data/nintendo/titles.json (titles you hid in Nintendo's app are left out). */
     function normaliseNintendo(resp, retrievedAt) {
       const hidden = new Set((resp.hiddenTitleList || []).map((h) => h.titleId));
@@ -586,7 +623,7 @@
 
     return { runSync, githubRepo, exophaseClient, parseAwards, normaliseGame, computeTotals, updateHistory, merge, iso, fingerprint,
       normaliseNintendo, mergeNintendoDaily, normaliseReplayYear, mergeReplay, parseTitleHistory, replyShape, mergeTitleHistory,
-      exophaseBehind };
+      exophaseBehind, replayStatsFromHtml };
   })();
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
@@ -602,9 +639,12 @@
   }
 
   async function collectSteamReplay() {
-    let user = null;
-    try { user = JSON.parse(document.getElementById('application_config').getAttribute('data-userinfo')); } catch {}
-    if (!user || !user.logged_in || !user.steamid) return;
+    // the page's own fetch, so the request carries your Steam sign-in; the script's fetch as a fallback
+    const fetchers = [];
+    try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow.fetch) fetchers.push(unsafeWindow.fetch.bind(unsafeWindow)); } catch {}
+    fetchers.push(fetch.bind(window));
+    const user = await steamUser(fetchers);
+    if (!user) return;
     const wanted = GM_getValue('replayWanted');
     const have = new Set(GM_getValue('replayHave') || []);
     const missing = [];
@@ -613,20 +653,20 @@
     if (!wanted && (!missing.length || recentTry)) return;
     GM_setValue('replayTry', Date.now());
     const note = toast('Exophase sync: reading Steam Replay…');
-    // the page's own fetch, so the request carries your Steam sign-in; the script's fetch as a fallback
-    const fetchers = [];
-    try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow.fetch) fetchers.push(unsafeWindow.fetch.bind(unsafeWindow)); } catch {}
-    fetchers.push(fetch.bind(window));
     const years = [];
     for (let y = 2022; y <= new Date().getUTCFullYear(); y++) {
       note(`Exophase sync: reading Steam Replay ${y}…`);
       for (const f of fetchers) {
         try {
           const html = await (await f(`/replay/${user.steamid}/${y}`)).text();
-          const c = new DOMParser().parseFromString(html, 'text/html').getElementById('application_config');
-          const raw = c && c.getAttribute(`data-yearinreview_${user.accountid}_${y}`);
-          if (!raw) continue;
-          const norm = Core.normaliseReplayYear({ response: { stats: JSON.parse(raw) } });
+          let stats = Core.replayStatsFromHtml(html, user.accountid, y);
+          if (!stats) {  // the page before December 2026
+            const c = new DOMParser().parseFromString(html, 'text/html').getElementById('application_config');
+            const raw = c && c.getAttribute(`data-yearinreview_${user.accountid}_${y}`);
+            stats = raw && JSON.parse(raw);
+          }
+          if (!stats) continue;
+          const norm = Core.normaliseReplayYear({ response: { stats } });
           if (norm && Object.keys(norm.monthly).length) years.push({ ...norm, year: norm.year || y });
           break;
         } catch {}
@@ -636,6 +676,22 @@
     GM_setValue('replayPending', { steamid: String(user.steamid), at: Date.now(), years });
     GM_setValue('replayWanted', null);
     note(`Exophase sync: Steam Replay ${years.map((y) => y.year).join(', ')} read. Your Exophase tab saves it to GitHub${wanted ? '; this tab can be closed' : ' on its next sync'}.`, 15000);
+  }
+
+  /** The signed-in Steam account: from the page's settings block, or from where /replay/ sends you (your own Replay). */
+  async function steamUser(fetchers) {
+    try {
+      const u = JSON.parse(document.getElementById('application_config').getAttribute('data-userinfo'));
+      if (u && u.logged_in && u.steamid) return { steamid: String(u.steamid), accountid: Number(u.accountid) };
+    } catch {}
+    const fromUrl = (url) => { const m = String(url || '').match(/\/replay\/(7656\d{13})(?:\/|$)/); return m && m[1]; };
+    let steamid = fromUrl(location.pathname);
+    for (const f of fetchers) {
+      if (steamid) break;
+      try { steamid = fromUrl((await f('/replay/')).url); } catch {}
+    }
+    if (!steamid) return null;
+    return { steamid, accountid: Number(BigInt(steamid) - 76561197960265728n) };
   }
 
   function toast(first) {
