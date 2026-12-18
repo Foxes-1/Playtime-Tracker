@@ -1,7 +1,7 @@
 {
  "source": "browser",
- "startedAt": "2026-12-16T08:59:01Z",
- "finishedAt": "2026-12-16T08:59:08Z",
+ "startedAt": "2026-12-18T10:35:29Z",
+ "finishedAt": "2026-12-18T10:35:36Z",
  "requests": 14,
  "games": 254,
  "updated": 1,
@@ -14,17 +14,10 @@
  "nintendo": {
   "titles": 38,
   "hidden": 61,
-  "retrievedAt": "2026-12-16T08:59:13Z",
+  "retrievedAt": "2026-12-18T10:35:40Z",
   "perGameHistory": {
    "updated": 0,
    "endpoint": null
   }
- },
- "replay": [
-  2022,
-  2023,
-  2024,
-  2025,
-  2026
- ]
+ }
 }
